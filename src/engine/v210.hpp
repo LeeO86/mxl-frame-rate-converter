@@ -1,0 +1,18 @@
+#pragma once
+// v210 (10-bit 4:2:2, 6 pixels in 4 little-endian 32-bit words) on the CPU. The reference for the
+// GPU kernels and for the tests. Row stride is ceil(width / 48) * 128 bytes.
+//   w0: Cb0 | Y0 << 10 | Cr0 << 20     w1: Y1 | Cb2 << 10 | Y2 << 20
+//   w2: Cr2 | Y3 << 10 | Cb4 << 20     w3: Y4 | Cr4 << 10 | Y5 << 20
+#include <cstddef>
+#include <cstdint>
+
+namespace frc {
+
+inline size_t v210Stride(int width) { return (size_t)((width + 47) / 48) * 128; }
+
+// Planar 4:2:2: y is width × height, cb and cr are width / 2 × height. Width must be even.
+void v210Unpack(const uint8_t* src, size_t stride, int width, int height, uint16_t* y, uint16_t* cb, uint16_t* cr);
+// Values are clamped to 4..1019 (v210 reserves 0–3 and 1020–1023).
+void v210Pack(const uint16_t* y, const uint16_t* cb, const uint16_t* cr, int width, int height, uint8_t* dst, size_t stride);
+
+}  // namespace frc
