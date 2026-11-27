@@ -16,3 +16,12 @@ void v210Unpack(const uint8_t* src, size_t stride, int width, int height, uint16
 void v210Pack(const uint16_t* y, const uint16_t* cb, const uint16_t* cr, int width, int height, uint8_t* dst, size_t stride);
 
 }  // namespace frc
+
+namespace frc {
+
+// Limited-range black (Y 64, Cb Cr 512) over the whole buffer.
+void v210Black(uint8_t* dst, size_t stride, int height);
+// (1 - wb) · a + wb · b, sample by sample, rounded; the CPU path of blend and nearest (§4.6).
+void v210Blend(const uint8_t* a, const uint8_t* b, float wb, uint8_t* dst, size_t stride, int height);
+
+}  // namespace frc

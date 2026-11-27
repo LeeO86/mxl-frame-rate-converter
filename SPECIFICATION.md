@@ -43,14 +43,11 @@ Out of scope: audio, scaling, colour conversion, compressed flows, ST 2110 I/O.
 ┌───────▼────────────────────────────────────────────────────────────┐
 │ mxl-frame-rate-converter (C++20 + CUDA), one process, one node     │
 │                                                                    │
-│  input reader thread                                               │
-│    mxlFlowReader → every input grain → upload to a GPU ring of     │
-│    the last 6 pictures (v210 → planar Y, Cb, Cr on the device)     │
-│        │                                                           │
 │  converter thread (one CUDA stream)                                │
-│    for each output time t: pick A, B around t − delay,             │
-│    estimate motion A↔B (once per pair), interpolate at α, pack     │
-│    v210, download into the output grain                            │
+│    for each output time t: pick A, B around t − delay, read them   │
+│    from the input flow's ring (mxlFlowReader), upload to a GPU     │
+│    cache of 6 pictures, estimate motion A↔B, interpolate at α,     │
+│    pack v210, download for the writer                              │
 │        │                                                           │
 │  output writer (TAI paced, 50 Hz)                                  │
 │    mxlFlowWriter: commits grain N at its time                      │
@@ -71,21 +68,21 @@ Out of scope: audio, scaling, colour conversion, compressed flows, ST 2110 I/O.
 - When `α` is within `FRC_SNAP` (default 0.02) of 0 or 1, the output is a copy of the nearest input picture (no interpolation).
 - Grain time of the output (open question 1): the output grain `n` is committed at `tout(n)` and carries the index `n`, its content shows the scene at `tout(n) − D`. Video is then `D` late against audio of the same time. The delay is reported in `/api/v1/status` and as a metric, so the platform can delay audio by the same amount.
 
-### 2.2 Input reader
+### 2.2 Input
 
-- Follows the routed flow like mxl-multiviewer §5.3: `waiting`, `no_signal`, resync, flow re-creation.
-- Every complete input grain is uploaded to the device ring (6 slots, about 4 MB each as planar 16-bit). The reader never waits for the converter: a full ring overwrites the oldest slot.
-- A missing input picture (a gap) means the pair cannot be built; the output repeats the nearest available picture and counts `pairs_missing_total`.
+- The converter thread follows the routed flow like mxl-multiviewer §5.3: `not_routed`, `waiting`, `running`, `holding`, `no_signal`, `format_mismatch`, resync, flow re-creation. The age of the newest grain decides between `running`, `holding` (older than 3 frames + `D`) and `no_signal` (older than `FRC_HOLD_MS` + `D`).
+- It reads only the pictures it needs, `A` and `B`, by grain index straight from the input flow's ring; the ring holds `MXL_HISTORY_DURATION_NS` of pictures, far more than `D`. A picture is uploaded once into a GPU cache of 6 pictures (B of one pair is often A of the next). After the upload the converter checks that the writer did not reuse the grain's slot meanwhile.
+- A missing input picture (a gap, or one that arrives too late) means the pair cannot be built; the output takes the picture of the pair that is there and counts `pairs_missing_total`. With neither, the writer repeats.
 
 ### 2.3 Converter
 
-- One CUDA stream, one thread. Per output picture: motion search for the pair (if not done yet), interpolation, v210 pack, download to pinned host memory.
+- One CUDA stream, one thread. Per output picture: wait for the inputs (at most until the picture must start), motion search, interpolation, v210 pack, download into one of 4 output buffers.
 - Budget: one output frame (20 ms) on average. The delay `D` gives slack for single slow frames. When the converter falls behind the writer, it drops to blend for that picture (§4.6) and counts `frames_fallback_total{reason="late"}`.
 
 ### 2.4 Output writer
 
 - TAI paced like the multiviewer composer: for each output index `n`, wait until `tout(n)`, write the newest converted picture for `n` into the grain, commit with `validSlices = totalSlices`.
-- If the picture for `n` is not ready, the writer repeats the last picture and counts `output_frames_repeated_total`.
+- If the picture for `n` is not ready, the writer repeats the last picture and counts `output_frames_repeated_total`. Without a live input (`not_routed`, `waiting`, `no_signal`, `format_mismatch`) it writes black.
 
 ---
 
@@ -247,15 +244,15 @@ As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback
 | Case | Target |
 | --- | --- |
 | 1080p59.94 → 50, motion, A4000-class GPU | convert p99 < 8 ms; 0 late output grains in 1 h |
-| Same, one A16 GPU (lab) | informative only: 13–21 ms per picture (M1), too close to the 20 ms frame for real time with margin |
+| Same, one A16 GPU (lab) | informative only: 13–21 ms per picture (M1); in the MXL function 18 ms average, 25 ms max, real time with `FRC_DELAY_MS=80` (1 h, 0 late, M2) |
 | CPU of the process | < 0.5 core (upload, download, writer) |
 | Memory | < 1 GB host RSS, < 512 MB GPU memory |
 
 ## 13. Testing
 
-- **Unit (no GPU, no libmxl):** timing (α and pair choice for 59.94 → 50 over a long stretch: every output time once, five out per six in, no drift after 24 h of indexes), v210 pack and unpack, config.
+- **Unit (no GPU, no libmxl):** timing (α and pair choice for 59.94 → 50 over a long stretch: every output time once, five out per six in, no drift after 24 h of indexes), v210 pack and unpack, CPU blend and black, config and its store, routes, REST and probes.
 - **GPU (skips with exit 77 without a GPU):** synthetic moving textures (pan, two objects crossing, still areas): motion above 40 dB and at least 10 dB better than blend, a still picture stays bit-exact, α = 0 gives `A`.
-- **Lab:** `mxl-frc-eval` on the test clips (§4.7) after every change to the engine, plus a visual check of crops (thin lines, picture border, crossing objects). 1 h run on the lab host with mxl-test-player as the source.
+- **Lab:** `mxl-frc-eval` on the test clips (§4.7) after every change to the engine, plus a visual check of crops (thin lines, picture border, crossing objects). 1 h run on the lab host with `mxl-frc-labtool feed` as the source (a test clip, looped) and `mxl-frc-labtool grab` for a look at the output.
 
 ## 14. Open questions
 

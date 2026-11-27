@@ -1,0 +1,3 @@
+#pragma once
+#define FRC_VERSION "@PROJECT_VERSION@"
+#define FRC_MXL_REVISION "@FRC_MXL_REVISION@"
