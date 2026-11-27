@@ -27,7 +27,12 @@ Check: table of PSNR before and after, crops reviewed by the maintainer.
 **Part 1 done 2026-11-27** (SPECIFICATION §4.4, §4.7):
 - Root cause of the loop shapes on thin beams, measured block by block: some blocks on a thin beam matched the next beam (an alias 38 px off), and the per-component median then built vectors no block had chosen. Fix: 2 propagation passes with a capped smoothness term, and a true vector median. The loops and the face-outline glitch are gone in the crops; every clip within 0.03 dB of M0 or better (TunnelFlag +0.6, worst Crosswalk picture +1.9). Cost +1.4 to +4.3 ms per picture on one A16 GPU.
 - Tried and dropped (numbers in PR #2): per-pixel mix of the 4 block vectors by local error (+0.1–0.3 dB, +10 ms, hides errors as gaps); wider block search on the middle levels (no gain); a cost for distance from the coarse field (+1.6 dB on the beams, −0.3 dB on people and flags); an outer check against P and N (−2 dB: motion is not straight over 6 frames in this test).
-- Open: one small loop remains at the left of the beam crop; occlusion (second try).
+
+**Part 2 done 2026-11-27** (SPECIFICATION §4.3, §4.5, §4.7):
+- The last loop: a group of blocks took flat sky from above the beam in A and from below it in B (cost 6 against 10–15 for the true motion, which bends a little), so the beam vanished. Their neighbours agreed with them, so propagation could not help. Fix: a consistency term against the block-search field at the source positions (weight 0.15, cap 64 px). TunnelFlag +1.2 dB, RollerCoaster −0.07 dB, others ±0.03; the loop is gone, other crops unchanged; +0.1–0.4 ms.
+- Occlusion: not done, see deviation 3.
+
+M1 done.
 
 ## M2 — MXL function
 
@@ -57,3 +62,4 @@ Check: AMWA results; routing from a controller in the lab.
 
 1. 1.0 uses only the pictures A and B (§2.1, §4). The prototype's one-sided occlusion errors needed P and N but made the result worse, so they are off; P and N return with the occlusion work of M1. Minimum delay drops to one input frame plus processing; default 50 ms.
 2. M1 "picture border" item dropped: the glitch seen in the prototype crops was at a face outline, not at the picture border; propagation fixed it.
+3. M1 occlusion item dropped. The error maps of the worst test pictures show thin lines along all edges (zoom while driving, bending cloth), not bands at object edges. With only A and B there is no signal for which side is hidden; P and N need straight motion over 4 frames in the test (twice the real gap), which made them fail before. Revisit only if lab pictures show halos at object edges.

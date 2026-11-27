@@ -252,9 +252,21 @@ __device__ __forceinline__ float cost(cudaTextureObject_t A, cudaTextureObject_t
     }
     return warpSum(s);
 }
+// Consistency with the forward field: distance of v to the forward vector where the block takes its
+// pixels from in A, or from in B (the smaller one: an area seen on one side only pays once), capped.
+// Stops a vector that takes flat sky from both sides and lets a thin line vanish.
+__device__ __forceinline__ float consistency(const Geo& g, const V2* fwd, int bx, int by, V2 v, float a, float cap) {
+    float cx = bx * BS + BS / 2, cy = by * BS + BS / 2;
+    auto at = [&](float x, float y) {
+        int i = min(max((int)floorf(x / BS), 0), g.bw - 1), j = min(max((int)floorf(y / BS), 0), g.bh - 1);
+        V2 f = fwd[j * g.bw + i];
+        return fabsf(v.x - f.x) + fabsf(v.y - f.y);
+    };
+    return fminf(fminf(at(cx - a * v.x, cy - a * v.y), at(cx + (1 - a) * v.x, cy + (1 - a) * v.y)), cap);
+}
 // One warp per block (blockDim 32 × 4).
-__global__ void kAssign(Geo g, cudaTextureObject_t A, cudaTextureObject_t B, float a, float zeroBonus,
-                        const V2* fwd, const V2* pc, const V2* prev, V2* out) {
+__global__ void kAssign(Geo g, cudaTextureObject_t A, cudaTextureObject_t B, float a, float zeroBonus, float cons,
+                        float consCap, const V2* fwd, const V2* pc, const V2* prev, V2* out) {
     int lane = threadIdx.x, bx = blockIdx.x * blockDim.y + threadIdx.y, by = blockIdx.y;
     if (bx >= g.bw || by >= g.bh) return;
     V2 cand[MAXC];
@@ -284,7 +296,8 @@ __global__ void kAssign(Geo g, cudaTextureObject_t A, cudaTextureObject_t B, flo
     float bc = 1e30f;
     V2 bv{0, 0};
     for (int k = 0; k < n; ++k) {
-        float c = cost(A, B, bx, by, cand[k], a, lane) + 0.02f * (fabsf(cand[k].x) + fabsf(cand[k].y));
+        float c = cost(A, B, bx, by, cand[k], a, lane) + 0.02f * (fabsf(cand[k].x) + fabsf(cand[k].y)) +
+                  cons * 144.f * consistency(g, fwd, bx, by, cand[k], a, consCap);
         if (cand[k].x == 0.f && cand[k].y == 0.f) c -= zeroBonus * 144.f;
         if (c < bc) { bc = c; bv = cand[k]; }
     }
@@ -307,7 +320,8 @@ __global__ void kAssign(Geo g, cudaTextureObject_t A, cudaTextureObject_t B, flo
 // + smooth × the mean distance to the neighbours, each distance capped at smoothCap px (a real object edge
 // pays a bounded amount). Fixes blocks on thin lines that matched the next line instead of their own.
 __global__ void kPropagate(Geo g, cudaTextureObject_t A, cudaTextureObject_t B, float a, float zeroBonus,
-                           float smooth, float smoothCap, const V2* in, V2* out) {
+                           float smooth, float smoothCap, float cons, float consCap, const V2* fwd, const V2* in,
+                           V2* out) {
     int lane = threadIdx.x, bx = blockIdx.x * blockDim.y + threadIdx.y, by = blockIdx.y;
     if (bx >= g.bw || by >= g.bh) return;
     V2 nb[8], cand[9];
@@ -331,7 +345,8 @@ __global__ void kPropagate(Geo g, cudaTextureObject_t A, cudaTextureObject_t B, 
     V2 bv = cand[0];
     for (int k = 0; k < n; ++k) {
         V2 v = cand[k];
-        float c = cost(A, B, bx, by, v, a, lane) + 0.02f * (fabsf(v.x) + fabsf(v.y));
+        float c = cost(A, B, bx, by, v, a, lane) + 0.02f * (fabsf(v.x) + fabsf(v.y)) +
+                  cons * 144.f * consistency(g, fwd, bx, by, v, a, consCap);
         if (v.x == 0.f && v.y == 0.f) c -= zeroBonus * 144.f;
         float sm = 0.f;
         for (int m = 0; m < nn; ++m) sm += fminf(fabsf(v.x - nb[m].x) + fabsf(v.y - nb[m].y), smoothCap);
@@ -579,13 +594,14 @@ void Engine::convert(int a, int b, float alpha, Mode mode) {
     checkFft(cufftExecC2R(d.planC2R, d.specA, d.tileA), "C2R");
     kPeaks<<<g.nt, 256, 0, d.st>>>(d.tileA, d.pc);
     CK(cudaEventRecord(d.ev[2], d.st));
-    kAssign<<<dim3((g.bw + 3) / 4, g.bh), dim3(32, 4), 0, d.st>>>(g, A.y.tex, B.y.tex, alpha, d.cfg.zeroBonus, d.field[0],
-                                                                  d.pc, d.prev, d.vAssign);
+    kAssign<<<dim3((g.bw + 3) / 4, g.bh), dim3(32, 4), 0, d.st>>>(g, A.y.tex, B.y.tex, alpha, d.cfg.zeroBonus, d.cfg.cons,
+                                                                  d.cfg.consCap, d.field[0], d.pc, d.prev, d.vAssign);
     const V2* field = d.vAssign;
     for (int i = 0; i < d.cfg.propagate; ++i) {   // ping-pong between vProp and vAssign
         V2* dst = i % 2 == 0 ? d.vProp : d.vAssign;
         kPropagate<<<dim3((g.bw + 3) / 4, g.bh), dim3(32, 4), 0, d.st>>>(g, A.y.tex, B.y.tex, alpha, d.cfg.zeroBonus,
-                                                                          d.cfg.smooth, d.cfg.smoothCap, field, dst);
+                                                                          d.cfg.smooth, d.cfg.smoothCap, d.cfg.cons, d.cfg.consCap,
+                                                                          d.field[0], field, dst);
         field = dst;
     }
     kMedian<<<grid2(g.bw, g.bh, b8), b8, 0, d.st>>>(g, field, d.vMedian);

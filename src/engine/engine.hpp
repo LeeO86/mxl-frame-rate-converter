@@ -19,6 +19,8 @@ struct EngineConfig {
     int propagate = 2;        // propagation passes with smoothness (§4.4)
     float smooth = 5.f;       // smoothness weight, per pixel and px of distance to a neighbour
     float smoothCap = 8.f;    // px: a larger distance to a neighbour costs the same
+    float cons = 0.15f;       // weight of the consistency with the forward field, per pixel and px
+    float consCap = 64.f;     // px: a larger distance costs the same
 };
 
 // GPU time of the last convert(), in ms.
