@@ -23,6 +23,7 @@ struct Pic {
 
 void usage() {
     std::puts("usage: mxl-frc-eval [--frames N] [--width W] [--height H] [--zero-bonus F] [--device D]\n"
+              "                    [--propagate N] [--smooth F] [--smooth-cap PX]\n"
               "                    [--dump T DIR] [--verbose] (clip.yuv | --synthetic)\n"
               "  clip.yuv: raw yuv422p10le (ffmpeg -pix_fmt yuv422p10le -f rawvideo)\n"
               "  --dump T DIR: write the original, blend and motion pictures of test T as raw files");
@@ -49,7 +50,8 @@ void writePic(const std::string& path, const Pic& p) {
 
 int main(int argc, char** argv) {
     int frames = 41, w = 1920, h = 1080, device = 0, dumpT = -1;
-    float zeroBonus = 1.5f;
+    float zeroBonus = 1.5f, smooth = 5.f, smoothCap = 8.f;
+    int propagate = 2;
     bool synthetic = false, verbose = false;
     std::string clip, dumpDir;
     for (int i = 1; i < argc; ++i) {
@@ -62,6 +64,9 @@ int main(int argc, char** argv) {
         else if (a == "--width") w = std::atoi(next());
         else if (a == "--height") h = std::atoi(next());
         else if (a == "--zero-bonus") zeroBonus = (float)std::atof(next());
+        else if (a == "--propagate") propagate = std::atoi(next());
+        else if (a == "--smooth") smooth = (float)std::atof(next());
+        else if (a == "--smooth-cap") smoothCap = (float)std::atof(next());
         else if (a == "--device") device = std::atoi(next());
         else if (a == "--dump") { dumpT = std::atoi(next()); dumpDir = next(); }
         else if (a == "--synthetic") synthetic = true;
@@ -77,6 +82,7 @@ int main(int argc, char** argv) {
     try {
         frc::EngineConfig cfg;
         cfg.width = w; cfg.height = h; cfg.slots = 2; cfg.device = device; cfg.zeroBonus = zeroBonus;
+        cfg.propagate = propagate; cfg.smooth = smooth; cfg.smoothCap = smoothCap;
         frc::Engine engine(cfg);
         auto load = [&](int index, Pic& p) {
             if (synthetic) { frc::synth::render(index, w, h, 9.7, p.y, p.cb, p.cr); return true; }

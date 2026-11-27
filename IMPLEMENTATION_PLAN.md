@@ -24,6 +24,11 @@ Check: `mxl-frc-eval` gives the prototype's numbers (§4.7) within 0.2 dB on the
 
 Check: table of PSNR before and after, crops reviewed by the maintainer.
 
+**Part 1 done 2026-11-27** (SPECIFICATION §4.4, §4.7):
+- Root cause of the loop shapes on thin beams, measured block by block: some blocks on a thin beam matched the next beam (an alias 38 px off), and the per-component median then built vectors no block had chosen. Fix: 2 propagation passes with a capped smoothness term, and a true vector median. The loops and the face-outline glitch are gone in the crops; every clip within 0.03 dB of M0 or better (TunnelFlag +0.6, worst Crosswalk picture +1.9). Cost +1.4 to +4.3 ms per picture on one A16 GPU.
+- Tried and dropped (numbers in PR #2): per-pixel mix of the 4 block vectors by local error (+0.1–0.3 dB, +10 ms, hides errors as gaps); wider block search on the middle levels (no gain); a cost for distance from the coarse field (+1.6 dB on the beams, −0.3 dB on people and flags); an outer check against P and N (−2 dB: motion is not straight over 6 frames in this test).
+- Open: one small loop remains at the left of the beam crop; occlusion (second try).
+
 ## M2 — MXL function
 
 - Reader (every grain, upload to the device ring), converter thread, TAI-paced writer (§2).
@@ -51,3 +56,4 @@ Check: AMWA results; routing from a controller in the lab.
 ## Deviations
 
 1. 1.0 uses only the pictures A and B (§2.1, §4). The prototype's one-sided occlusion errors needed P and N but made the result worse, so they are off; P and N return with the occlusion work of M1. Minimum delay drops to one input frame plus processing; default 50 ms.
+2. M1 "picture border" item dropped: the glitch seen in the prototype crops was at a face outline, not at the picture border; propagation fixed it.
