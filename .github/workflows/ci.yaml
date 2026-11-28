@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   build:
-    # Builds the engine with nvcc and runs the unit tests inside the image build.
+    # Builds libmxl, the engine (nvcc) and the app, and runs the unit tests inside the image build.
     # The runner has no GPU: gpu-tests and mxl-frc-eval run in the lab.
     runs-on: ubuntu-24.04
     steps:

@@ -1,0 +1,558 @@
+#include "mxlio/pipeline.hpp"
+
+#include "domain/scan.hpp"
+#include "engine/engine.hpp"
+#include "engine/timing.hpp"
+#include "engine/v210.hpp"
+#include "nmos/ids.hpp"
+#include "util/jsonutil.hpp"
+#include "util/logging.hpp"
+
+#include <mxl/flow.h>
+#include <mxl/mxl.h>
+#include <mxl/time.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+namespace frc {
+
+namespace {
+
+constexpr int kW = 1920, kH = 1080;                 // 1.0 raster (§1)
+constexpr Rate kIn{60000, 1001}, kOut{50, 1};       // 1.0 rates (§1)
+constexpr int kOutbox = 4;                          // converted pictures waiting for the writer
+constexpr int kGpuSlots = 3;                        // input pictures kept on the GPU: A, B and the next one (§2.2)
+const size_t kStride = v210Stride(kW);
+const size_t kBytes = kStride * kH;
+
+const mxlRational kInRate{(int64_t)kIn.num, (int64_t)kIn.den}, kOutRate{(int64_t)kOut.num, (int64_t)kOut.den};
+
+std::string readFlowDef(mxlInstance instance, const std::string& flowId) {
+    size_t size = 0;
+    mxlGetFlowDef(instance, flowId.c_str(), nullptr, &size);
+    std::string buf(size ? size : 16384, '\0');
+    if (mxlGetFlowDef(instance, flowId.c_str(), buf.data(), &size) != MXL_STATUS_OK) return {};
+    buf.resize(std::strlen(buf.c_str()));
+    return buf;
+}
+
+// Empty when the converter takes the flow (§5), else why not.
+std::string formatProblem(const std::string& flowDef, const mxlFlowInfo& info, std::string& label) {
+    std::string error;
+    auto root = json::parse(flowDef, error);
+    if (!error.empty() || !root.is<picojson::object>()) return "flow_def unreadable";
+    label = json::fieldString(root, "label").value_or("");
+    const auto& obj = root.get<picojson::object>();
+    auto num = [&](const char* key) {
+        auto it = obj.find(key);
+        return it != obj.end() && it->second.is<double>() ? (int)it->second.get<double>() : 0;
+    };
+    const std::string media = json::fieldString(root, "media_type").value_or("");
+    if (media != "video/v210") return "media_type " + (media.empty() ? std::string("missing") : media);
+    if (num("frame_width") != kW || num("frame_height") != kH)
+        return "raster " + std::to_string(num("frame_width")) + "x" + std::to_string(num("frame_height"));
+    if (json::fieldString(root, "interlace_mode").value_or("progressive") != "progressive") return "interlaced";
+    const auto& r = info.config.common.grainRate;
+    if (r.numerator != kIn.num || r.denominator != kIn.den)
+        return "grain_rate " + std::to_string(r.numerator) + "/" + std::to_string(r.denominator);
+    return {};
+}
+
+std::string outputFlowDef(const std::string& id) {
+    const std::string w = std::to_string(kW), h = std::to_string(kH), cw = std::to_string(kW / 2);
+    return "{\"id\":\"" + id +
+           "\",\"format\":\"urn:x-nmos:format:video\",\"label\":\"FRC Out Video\",\"description\":\"Frame rate converter output\","
+           "\"tags\":{\"urn:x-nmos:tag:grouphint/v1.0\":[\"FRC Out:Video\"]},\"parents\":[],\"media_type\":\"video/v210\","
+           "\"grain_rate\":{\"numerator\":" + std::to_string(kOut.num) + ",\"denominator\":" + std::to_string(kOut.den) +
+           "},\"frame_width\":" + w + ",\"frame_height\":" + h +
+           ",\"interlace_mode\":\"progressive\",\"colorspace\":\"BT709\",\"transfer_characteristic\":\"SDR\",\"components\":["
+           "{\"name\":\"Y\",\"width\":" + w + ",\"height\":" + h + ",\"bit_depth\":10},"
+           "{\"name\":\"Cb\",\"width\":" + cw + ",\"height\":" + h + ",\"bit_depth\":10},"
+           "{\"name\":\"Cr\",\"width\":" + cw + ",\"height\":" + h + ",\"bit_depth\":10}]}";
+}
+
+uint64_t toutNs(int64_t n) { return mxlIndexToTimestamp(&kOutRate, (uint64_t)n); }
+
+}  // namespace
+
+struct Pipeline::Impl {
+    Config cfg;
+    AppState& state;
+    Metrics& metrics;
+    NmosIds ids;
+    std::string domainId;
+    bool createdDomain = false;
+    std::atomic<bool> run{false};
+    std::atomic<bool> inputLive{false};   // running or holding: the writer repeats instead of black
+    std::thread conv, writer;
+
+    struct Live {
+        std::string mode;
+        double snap, zeroBonus;
+        int holdMs;
+    };
+    std::mutex liveMu;
+    Live live;
+
+    struct Out {
+        std::mutex mu;
+        int64_t n = -1;
+        std::vector<uint8_t> pic;
+    };
+    std::array<Out, kOutbox> outbox;
+
+    Impl(Config c, AppState& s, Metrics& m) : cfg(std::move(c)), state(s), metrics(m), ids(makeNmosIds(cfg.nmosSeed)) {
+        live = Live{cfg.mode, cfg.snap, cfg.zeroBonus, cfg.holdMs};
+        for (auto& o : outbox) o.pic.resize(kBytes);
+        // Counters start at 0 so /metrics shows them before the first event.
+        for (const char* name : {"input_grains_total", "input_resyncs_total", "pairs_estimated_total", "pairs_missing_total", "frames_interpolated_total",
+                                 "frames_copied_total", "output_frames_total", "output_frames_late_total", "output_frames_repeated_total"})
+            metrics.inc(name, {}, 0);
+        metrics.inc("frames_fallback_total", {{"reason", "late"}}, 0);
+    }
+
+    Live liveSettings() {
+        std::lock_guard l{liveMu};
+        return live;
+    }
+
+    void ensureDomain() {
+        if (isMirrorDomain(cfg.outputDomainDir)) throw ConfigError("the output domain " + cfg.outputDomainDir + " is a fabrics mirror");
+        std::error_code ec;
+        std::filesystem::create_directories(cfg.outputDomainDir, ec);
+        if (ec) throw ConfigError("cannot create the output domain " + cfg.outputDomainDir + ": " + ec.message());
+        domainId = cfg.outputDomainId;
+        const auto defPath = std::filesystem::path(cfg.outputDomainDir) / "domain_def.json";
+        if (!std::filesystem::exists(defPath)) {
+            std::ofstream out(defPath);
+            out << "{\"id\":\"" << domainId << "\",\"label\":\"mxl-frame-rate-converter\",\"description\":\"Frame rate converter output domain\",\"tags\":{}}\n";
+            if (!out.flush()) throw ConfigError("cannot write " + defPath.string());
+            createdDomain = true;
+        } else if (auto existing = readDomainId(cfg.outputDomainDir)) {
+            if (*existing != domainId) logError("domain_id_mismatch", {{"path", defPath.string()}, {"file", *existing}, {"configured", domainId}});
+            domainId = *existing;
+        }
+        const auto options = std::filesystem::path(cfg.outputDomainDir) / "options.json";
+        if (!std::filesystem::exists(options)) {
+            std::ofstream out(options);
+            out << "{\"urn:x-mxl:option:history_duration/v1.0\":" << cfg.historyNs << "}\n";
+        }
+    }
+
+    // ------------------------------------------------------------ converter thread (§2.2, §2.3)
+    void converterMain() {
+        // The GPU engine, or the CPU blend without one (§4.6).
+        std::unique_ptr<Engine> engine;
+        ConverterView cv;
+        cv.delayMs = cfg.delayMs;
+        std::string gpuName;
+        if (Engine::deviceAvailable(cfg.gpu, &gpuName)) {
+            try {
+                EngineConfig ec;
+                ec.width = kW; ec.height = kH; ec.slots = kGpuSlots; ec.device = cfg.gpu; ec.zeroBonus = (float)cfg.zeroBonus;
+                engine = std::make_unique<Engine>(ec);
+                cv.gpu = gpuName;
+            } catch (const std::exception& e) {
+                logError("gpu_init_failed", {{"device", std::to_string(cfg.gpu)}, {"error", e.what()}});
+            }
+        }
+        if (!engine) logWarn("no_gpu", {{"device", std::to_string(cfg.gpu)}, {"fallback", "blend on the CPU"}});
+        logInfo("converter", {{"gpu", cv.gpu.empty() ? "none" : cv.gpu}, {"delay_ms", std::to_string(cfg.delayMs)}});
+        metrics.set("delay_seconds", {}, cfg.delayMs / 1000.0);
+
+        struct GpuSlot { int64_t idx = -1; uint64_t used = 0; };
+        std::array<GpuSlot, kGpuSlots> slots;
+        uint64_t useClock = 0;
+
+        mxlInstance instance = nullptr;
+        mxlFlowReader reader = nullptr;
+        std::string openDomainPath;
+        Route openRoute;
+        bool firstRoute = true;
+        std::string problem;
+        uint32_t grainCount = 0;
+        int backoff = 250;
+        InputView in;
+        uint64_t lastHead = MXL_UNDEFINED_INDEX;
+        std::string metricState;
+        int64_t nextN = -1;
+        double ewmaMotionMs = 15.0;
+        float zeroBonus = (float)cfg.zeroBonus;
+        const int64_t delayNs = (int64_t)cfg.delayMs * 1000000;
+
+        auto closeReader = [&] {
+            if (reader) mxlReleaseFlowReader(instance, reader);
+            reader = nullptr;
+            problem.clear();
+            lastHead = MXL_UNDEFINED_INDEX;
+            for (auto& s : slots) s = GpuSlot{};
+        };
+        auto closeAll = [&] {
+            closeReader();
+            if (instance) mxlDestroyInstance(instance);
+            instance = nullptr;
+            openDomainPath.clear();
+        };
+        auto publish = [&] {
+            if (in.state != metricState) {
+                for (const char* s : {"not_routed", "waiting", "running", "holding", "no_signal", "format_mismatch"})
+                    metrics.set("input_state", {{"state", s}}, in.state == s ? 1 : 0);
+                metricState = in.state;
+            }
+            inputLive = in.state == "running" || in.state == "holding";
+            state.setInput(in);
+            state.setConverter(cv);
+        };
+        auto pause = [&](int ms) {
+            for (int i = 0; i < ms / 10 && run.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        };
+        auto toWaiting = [&](const char* reason) {
+            in.state = "waiting";
+            in.reason = reason;
+            publish();
+            pause(backoff);
+            backoff = std::min(5000, backoff * 2);
+        };
+
+        while (run.load()) {
+            const uint64_t now0 = mxlGetTime();
+            state.beatConverter();
+            const Live ls = liveSettings();
+            cv.mode = ls.mode;
+            cv.modeEffective = engine || ls.mode != "motion" ? ls.mode : "blend";
+            cv.reason = cv.modeEffective != ls.mode ? "no_gpu" : "";
+            if (engine && (float)ls.zeroBonus != zeroBonus) engine->setZeroBonus(zeroBonus = (float)ls.zeroBonus);
+
+            const Route route = state.route();
+            if (firstRoute || !(route == openRoute)) {
+                closeAll();
+                openRoute = route;
+                firstRoute = false;
+                backoff = 250;
+                in = InputView{.route = route, .grains = in.grains, .resyncs = in.resyncs};
+            }
+            if (!route.enable || route.flowId.empty() || route.domainId.empty()) {
+                closeAll();
+                in.state = "not_routed";
+                in.reason.clear();
+                publish();
+                pause(50);
+                continue;
+            }
+            if (!reader) {
+                if (!instance) {
+                    auto domain = resolveDomain(cfg.scanPath, route.domainId);
+                    if (!domain) { toWaiting("domain_not_found"); continue; }
+                    instance = mxlCreateInstance(domain->path.c_str(), nullptr);
+                    if (!instance) { toWaiting("domain_not_found"); continue; }
+                    openDomainPath = domain->path;
+                }
+                if (mxlCreateFlowReader(instance, route.flowId.c_str(), nullptr, &reader) != MXL_STATUS_OK) {
+                    reader = nullptr;
+                    toWaiting("flow_not_found");
+                    continue;
+                }
+                mxlFlowInfo info{};
+                if (mxlFlowReaderGetInfo(reader, &info) != MXL_STATUS_OK) { closeReader(); toWaiting("flow_not_found"); continue; }
+                grainCount = info.config.discrete.grainCount;
+                problem = formatProblem(readFlowDef(instance, route.flowId), info, in.label);
+                in.format = problem.empty() ? "1080p59.94" : "";
+                backoff = 250;
+                logInfo("input_opened", {{"flow", route.flowId}, {"label", in.label}, {"problem", problem}, {"grains", std::to_string(grainCount)}});
+            }
+            if (!problem.empty()) {
+                // Black on the output; open again in a second (a writer may re-create the flow).
+                in.state = "format_mismatch";
+                in.reason = problem;
+                publish();
+                closeReader();
+                pause(1000);
+                continue;
+            }
+
+            // Input state from the newest grain (§2.2): its age decides running, holding, no_signal.
+            mxlFlowRuntimeInfo rt{};
+            if (mxlFlowReaderGetRuntimeInfo(reader, &rt) != MXL_STATUS_OK) {
+                ++in.resyncs;
+                metrics.inc("input_resyncs_total", {});
+                closeReader();
+                continue;
+            }
+            const uint64_t head = rt.headIndex;
+            if (head != MXL_UNDEFINED_INDEX && lastHead != MXL_UNDEFINED_INDEX && head > lastHead) {
+                in.grains += head - lastHead;
+                metrics.inc("input_grains_total", {}, (double)(head - lastHead));
+            }
+            if (head != MXL_UNDEFINED_INDEX) lastHead = head;
+            const uint64_t newestOrigin = head == MXL_UNDEFINED_INDEX ? 0 : mxlIndexToTimestamp(&kInRate, head);
+            const uint64_t age = now0 > newestOrigin ? now0 - newestOrigin : 0;
+            in.latencyMs = age / 1e6;
+            in.reason.clear();
+            if (newestOrigin == 0) { in.state = "waiting"; in.reason = "no_grain"; }
+            else if (age > (uint64_t)ls.holdMs * 1000000ull + (uint64_t)delayNs) in.state = "no_signal";
+            else if (age > 3 * 16683333ull + (uint64_t)delayNs) in.state = "holding";
+            else in.state = "running";
+            if (in.state != "running") {
+                publish();
+                pause(10);
+                continue;
+            }
+
+            // The next output picture: not one the writer has passed, at most kOutbox − 1 ahead of it.
+            const int64_t nNow = (int64_t)mxlGetCurrentIndex(&kOutRate);
+            int64_t n = std::max(nextN, nNow + 1);
+            if (n > nNow + kOutbox - 1) {
+                mxlSleepUntil(toutNs(n - kOutbox + 1));
+                continue;
+            }
+            const Phase ph = phaseFor(n, kIn, kOut, delayNs);
+            const uint64_t deadline = toutNs(n) - 1000000;   // the writer copies it at tout(n)
+            const uint64_t ia = (uint64_t)ph.a, ib = ia + 1;
+
+            // What this picture needs (§2.1, §4.6).
+            enum class Kind { CopyA, CopyB, Pair } kind;
+            if (cv.modeEffective == "nearest") kind = ph.alpha < 0.5 ? Kind::CopyA : Kind::CopyB;
+            else if (ph.alpha < ls.snap) kind = Kind::CopyA;
+            else if (ph.alpha > 1.0 - ls.snap) kind = Kind::CopyB;
+            else kind = Kind::Pair;
+            const bool motion = kind == Kind::Pair && cv.modeEffective == "motion";
+            const double budgetMs = motion ? ewmaMotionMs + 1.0 : 4.0;
+
+            // Fetch an input grain, waiting at most until the picture must start (§2.2).
+            auto fetch = [&](uint64_t idx, uint8_t** payload) -> bool {
+                const uint64_t until = deadline - std::min<uint64_t>(deadline, (uint64_t)(budgetMs * 1e6));
+                for (;;) {
+                    const uint64_t t = mxlGetTime();
+                    const uint64_t timeout = until > t ? until - t : 0;
+                    mxlGrainInfo g{};
+                    uint8_t* p = nullptr;
+                    const mxlStatus st = mxlFlowReaderGetGrain(reader, idx, timeout, &g, &p);
+                    if (st == MXL_STATUS_OK && p && g.index == idx && !(g.flags & MXL_GRAIN_FLAG_INVALID) && g.grainSize >= kBytes) {
+                        if (g.validSlices >= g.totalSlices) { *payload = p; return true; }
+                        if (timeout == 0) return false;   // still being written
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        continue;
+                    }
+                    if (st == MXL_ERR_OUT_OF_RANGE_TOO_LATE) { ++in.resyncs; metrics.inc("input_resyncs_total", {}); }
+                    return false;
+                }
+            };
+            // The writer may have reused the grain's slot while it was read.
+            auto torn = [&](uint64_t idx) {
+                mxlFlowRuntimeInfo r{};
+                return grainCount == 0 || mxlFlowReaderGetRuntimeInfo(reader, &r) != MXL_STATUS_OK || r.headIndex + 1 >= idx + grainCount;
+            };
+            auto gpuSlot = [&](uint64_t idx, const uint8_t* payload) -> int {
+                for (int i = 0; i < kGpuSlots; ++i)
+                    if (slots[i].idx == (int64_t)idx) { slots[i].used = ++useClock; return i; }
+                int s = 0;
+                for (int i = 1; i < kGpuSlots; ++i)
+                    if (slots[i].used < slots[s].used) s = i;
+                slots[s] = GpuSlot{-1, 0};
+                engine->uploadV210(s, payload, kStride);
+                if (torn(idx)) return -1;
+                slots[s] = GpuSlot{(int64_t)idx, ++useClock};
+                return s;
+            };
+
+            uint8_t *pa = nullptr, *pb = nullptr;
+            const bool needA = kind != Kind::CopyB, needB = kind != Kind::CopyA;
+            const bool haveA = needA && fetch(ia, &pa);
+            const bool haveB = needB && fetch(ib, &pb);
+            if ((needA && !haveA) || (needB && !haveB)) {
+                // A gap (§2.2): the nearest picture that is there, or nothing (the writer repeats).
+                cv.pairsMissing++;
+                metrics.inc("pairs_missing_total", {});
+                if (haveA) kind = Kind::CopyA;
+                else if (haveB) kind = Kind::CopyB;
+                else { nextN = n + 1; publish(); continue; }
+            }
+            if (mxlGetTime() >= deadline) { nextN = n + 1; publish(); continue; }   // too late: the writer repeats
+
+            const auto t0 = std::chrono::steady_clock::now();
+            Out& out = outbox[n % kOutbox];
+            bool ok = true;
+            Mode mode = Mode::Nearest;
+            float alpha = kind == Kind::CopyB ? 1.f : 0.f;
+            if (kind == Kind::Pair) {
+                alpha = (float)ph.alpha;
+                mode = motion ? Mode::Motion : Mode::Blend;
+                if (motion && engine && mxlGetTime() + (uint64_t)(ewmaMotionMs * 1e6) > deadline) {
+                    mode = Mode::Blend;   // §2.3: late, a blend for this picture
+                    cv.fallbackLate++;
+                    metrics.inc("frames_fallback_total", {{"reason", "late"}});
+                }
+            }
+            {
+                std::lock_guard l{out.mu};
+                out.n = -1;
+                if (engine) {
+                    const int sa = kind == Kind::CopyB ? -2 : gpuSlot(ia, pa);
+                    const int sb = kind == Kind::CopyA ? -2 : gpuSlot(ib, pb);
+                    ok = sa != -1 && sb != -1;
+                    if (ok) {
+                        engine->convert(sa >= 0 ? sa : sb, sb >= 0 ? sb : sa, alpha, mode);
+                        engine->downloadV210(out.pic.data(), kStride);
+                    }
+                } else {
+                    const uint8_t* a = pa ? pa : pb;
+                    const uint8_t* b = pb ? pb : pa;
+                    v210Blend(a, b, alpha, out.pic.data(), kStride, kH);   // alpha 0 or 1 copies
+                    ok = !((pa && torn(ia)) || (pb && torn(ib)));
+                }
+                if (ok) out.n = n;
+            }
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            nextN = n + 1;
+            if (!ok) {
+                cv.pairsMissing++;
+                metrics.inc("pairs_missing_total", {});
+                publish();
+                continue;
+            }
+            if (mode == Mode::Motion) {
+                ewmaMotionMs = 0.9 * ewmaMotionMs + 0.1 * ms;
+                metrics.inc("pairs_estimated_total", {});
+            }
+            if (mode == Mode::Nearest) { cv.copied++; metrics.inc("frames_copied_total", {}); }
+            else { cv.interpolated++; metrics.inc("frames_interpolated_total", {}); }
+            metrics.observe("convert_seconds", {}, ms / 1000.0);
+            cv.lastMs = ms;
+            cv.avgMs = cv.avgMs == 0 ? ms : 0.98 * cv.avgMs + 0.02 * ms;
+            cv.maxMs = std::max(cv.maxMs, ms);
+            publish();
+        }
+        closeAll();
+    }
+
+    // ------------------------------------------------------------ output writer (§2.4)
+    void writerMain() {
+        mxlInstance instance = mxlCreateInstance(cfg.outputDomainDir.c_str(), nullptr);
+        if (!instance) {
+            logError("output_domain_open_failed", {{"path", cfg.outputDomainDir}});
+            return;
+        }
+        mxlGarbageCollectFlows(instance);
+        OutputView view;
+        view.domainId = domainId;
+        view.flowId = ids.flow(std::to_string(kW) + "x" + std::to_string(kH) + "p50");
+        mxlFlowWriter writer = nullptr;
+        auto open = [&] {
+            mxlFlowConfigInfo fc{};
+            const std::string def = outputFlowDef(view.flowId);
+            if (mxlCreateFlowWriter(instance, def.c_str(), "{\"maxCommitBatchSizeHint\":1}", &writer, &fc, nullptr) != MXL_STATUS_OK) {
+                writer = nullptr;
+                logError("output_flow_failed", {{"flow", view.flowId}});
+            } else {
+                logInfo("output_flow", {{"flow", view.flowId}, {"format", "1080p50"}, {"grains", std::to_string(fc.discrete.grainCount)}});
+            }
+            view.writing = writer != nullptr;
+            state.setOutput(view);
+        };
+        open();
+        std::vector<uint8_t> black(kBytes);
+        v210Black(black.data(), kStride, kH);
+        const uint8_t* previous = nullptr;
+        uint64_t index = mxlGetCurrentIndex(&kOutRate) + 1;
+        while (run.load()) {
+            state.beatWriter();
+            if (!writer) {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                open();
+                index = mxlGetCurrentIndex(&kOutRate) + 1;
+                previous = nullptr;
+                continue;
+            }
+            const uint64_t nowIndex = mxlGetCurrentIndex(&kOutRate);
+            if (nowIndex != MXL_UNDEFINED_INDEX && nowIndex > index) {   // this thread was held up
+                view.late += nowIndex - index;
+                metrics.inc("output_frames_late_total", {}, (double)(nowIndex - index));
+                index = nowIndex;
+                previous = nullptr;
+            }
+            const uint64_t when = toutNs((int64_t)index);
+            if (mxlGetTime() + 200000 < when) mxlSleepUntil(when);
+            mxlGrainInfo grain{};
+            uint8_t* payload = nullptr;
+            if (mxlFlowWriterOpenGrain(writer, index, &grain, &payload) == MXL_STATUS_OK && payload && grain.grainSize >= kBytes) {
+                bool fresh = false;
+                {
+                    // Never wait for the converter: a picture still being built counts as not ready.
+                    Out& o = outbox[index % kOutbox];
+                    std::unique_lock l{o.mu, std::try_to_lock};
+                    if (l.owns_lock() && o.n == (int64_t)index) {
+                        std::memcpy(payload, o.pic.data(), kBytes);
+                        fresh = true;
+                    }
+                }
+                if (!fresh) {
+                    if (inputLive.load() && previous) {
+                        std::memcpy(payload, previous, kBytes);
+                        view.repeated++;
+                        metrics.inc("output_frames_repeated_total", {});
+                    } else {
+                        std::memcpy(payload, black.data(), kBytes);
+                    }
+                }
+                grain.validSlices = grain.totalSlices;
+                grain.flags = 0;
+                mxlFlowWriterCommitGrain(writer, &grain);
+                previous = payload;
+                view.frames++;
+                metrics.inc("output_frames_total", {});
+                if (mxlGetTime() > toutNs((int64_t)index + 1)) {
+                    view.late++;
+                    metrics.inc("output_frames_late_total", {});
+                }
+            } else {
+                previous = nullptr;
+            }
+            state.setOutput(view);
+            ++index;
+        }
+        if (writer) mxlReleaseFlowWriter(instance, writer);
+        mxlDestroyInstance(instance);
+    }
+};
+
+Pipeline::Pipeline(Config config, AppState& state, Metrics& metrics) : impl_(std::make_unique<Impl>(std::move(config), state, metrics)) {}
+
+Pipeline::~Pipeline() { stop(); }
+
+void Pipeline::start() {
+    impl_->ensureDomain();
+    impl_->run = true;
+    impl_->writer = std::thread([this] { impl_->writerMain(); });
+    impl_->conv = std::thread([this] { impl_->converterMain(); });
+}
+
+void Pipeline::stop() {
+    impl_->run = false;
+    if (impl_->conv.joinable()) impl_->conv.join();
+    if (impl_->writer.joinable()) impl_->writer.join();
+}
+
+void Pipeline::applyLive(const Config& c) {
+    std::lock_guard l{impl_->liveMu};
+    impl_->live = Impl::Live{c.mode, c.snap, c.zeroBonus, c.holdMs};
+}
+
+void Pipeline::removeOwnDomain() {
+    if (!impl_->createdDomain) return;
+    std::error_code ec;
+    std::filesystem::remove_all(impl_->cfg.outputDomainDir, ec);
+    if (ec) logWarn("domain_cleanup_failed", {{"path", impl_->cfg.outputDomainDir}, {"error", ec.message()}});
+}
+
+std::string Pipeline::domainId() const { return impl_->domainId; }
+
+}  // namespace frc

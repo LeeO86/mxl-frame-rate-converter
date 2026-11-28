@@ -1,0 +1,80 @@
+name: Container
+
+# Builds and pushes the image to ghcr.io/leeo86/mxl-frame-rate-converter (private while the
+# repository is private): nightly-dev from main, semver tags from v*.*.* tags.
+on:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+concurrency:
+  group: container-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: version
+        name: Image version
+        # A v* tag must match the version the binary reports (project VERSION in CMakeLists.txt).
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF#refs/tags/v}"
+            cmake="$(sed -n 's/^project(mxl-frame-rate-converter VERSION \([0-9.]*\) .*/\1/p' CMakeLists.txt)"
+            if [[ "$tag" != "$cmake" ]]; then
+              echo "::error::tag v$tag does not match the CMake version $cmake"
+              exit 1
+            fi
+            echo "version=$tag" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=nightly-dev" >> "$GITHUB_OUTPUT"
+          fi
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=nightly-dev,enable=${{ !startsWith(github.ref, 'refs/tags/') }}
+            type=sha,prefix=git-
+          flavor: |
+            latest=false
+          labels: |
+            org.opencontainers.image.title=mxl-frame-rate-converter
+            org.opencontainers.image.description=Motion-compensated frame rate converter for MXL (1080p59.94 to 1080p50, CUDA)
+            org.opencontainers.image.source=https://github.com/LeeO86/mxl-frame-rate-converter
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            io.dmf.mxl.revision=218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

@@ -38,6 +38,8 @@ public:
 
     // True when the device exists; fills its name.
     static bool deviceAvailable(int device, std::string* name = nullptr);
+    // "driver 12.4, runtime 12.6" (GET /api/v1/info).
+    static std::string cudaVersions();
 
     // Load an input picture into a ring slot (also builds its luma pyramid).
     void uploadV210(int slot, const uint8_t* src, size_t stride);

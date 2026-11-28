@@ -51,3 +51,36 @@ void v210Pack(const uint16_t* y, const uint16_t* cb, const uint16_t* cr, int wid
 }
 
 }  // namespace frc
+
+namespace frc {
+
+void v210Black(uint8_t* dst, size_t stride, int height) {
+    const uint32_t c = 512u | 64u << 10 | 512u << 20, y = 64u | 512u << 10 | 64u << 20;   // w0, w2 and w1, w3
+    const size_t words = stride / 4 * (size_t)height;
+    uint32_t* p = reinterpret_cast<uint32_t*>(dst);
+    for (size_t i = 0; i < words; ++i) p[i] = (i & 1) ? y : c;
+}
+
+void v210Blend(const uint8_t* a, const uint8_t* b, float wb, uint8_t* dst, size_t stride, int height) {
+    const size_t words = stride / 4 * (size_t)height;
+    const uint32_t* pa = reinterpret_cast<const uint32_t*>(a);
+    const uint32_t* pb = reinterpret_cast<const uint32_t*>(b);
+    uint32_t* pd = reinterpret_cast<uint32_t*>(dst);
+    if (wb <= 0.f || wb >= 1.f) {   // nearest: a plain copy
+        const uint32_t* s = wb <= 0.f ? pa : pb;
+        for (size_t i = 0; i < words; ++i) pd[i] = s[i];
+        return;
+    }
+    // Fixed point, 8 fractional bits: the three 10-bit samples of a word at once never overflow.
+    const uint32_t kb = (uint32_t)(wb * 256.f + 0.5f), ka = 256 - kb;
+    for (size_t i = 0; i < words; ++i) {
+        uint32_t out = 0;
+        for (int s = 0; s < 30; s += 10) {
+            uint32_t va = pa[i] >> s & 0x3ffu, vb = pb[i] >> s & 0x3ffu;
+            out |= ((va * ka + vb * kb + 128) >> 8) << s;
+        }
+        pd[i] = out;
+    }
+}
+
+}  // namespace frc

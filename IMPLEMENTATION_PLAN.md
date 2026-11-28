@@ -39,9 +39,15 @@ M1 done.
 - Reader (every grain, upload to the device ring), converter thread, TAI-paced writer (§2).
 - Config, REST, status page, metrics, probes, exit codes.
 - Docker image (CUDA runtime base, uid 1000), `publish` workflow to the private GHCR package.
-- Lab: mxl-test-player 1080p59.94 → converter → mxl-webrtc-monitor; 1 h, 0 late grains.
+- Lab: a 1080p59.94 source → converter → a look at the output; 1 h, 0 late grains.
 
-Check: the lab run, `/metrics` numbers, a look at the monitor.
+Check: the lab run, `/metrics` numbers, a look at the output.
+
+**Done 2026-11-27** (lab host, one A16 GPU, `FRC_DELAY_MS=80`, the Boat test clip looped by `mxl-frc-labtool feed`):
+- 1 h run: 180,004 output pictures (50.00 Hz), 0 late, 0 repeated, 0 late fallbacks, 0 missing pairs, 0 input resyncs; 172,631 interpolated, 7,373 copied (α close to 0 or 1); convert 18.0 ms average, 24.9 ms max; no warnings or errors in the log.
+- A look at grabbed output pictures: sharp, no double images.
+- Without a GPU: blend on the CPU, 3.3 ms per picture, 0 late. Bad config exits 78, SIGTERM exits 143 in 0.9 s; a mode change over REST applies at once.
+- The A16 needs `FRC_DELAY_MS=80`: it is about 4× slower than an A4000, and 50 ms leaves too little room for 18–25 ms per picture.
 
 ## M3 — NMOS and deployment
 
@@ -63,3 +69,6 @@ Check: AMWA results; routing from a controller in the lab.
 1. 1.0 uses only the pictures A and B (§2.1, §4). The prototype's one-sided occlusion errors needed P and N but made the result worse, so they are off; P and N return with the occlusion work of M1. Minimum delay drops to one input frame plus processing; default 50 ms.
 2. M1 "picture border" item dropped: the glitch seen in the prototype crops was at a face outline, not at the picture border; propagation fixed it.
 3. M1 occlusion item dropped. The error maps of the worst test pictures show thin lines along all edges (zoom while driving, bending cloth), not bands at object edges. With only A and B there is no signal for which side is hidden; P and N need straight motion over 4 frames in the test (twice the real gap), which made them fail before. Revisit only if lab pictures show halos at object edges.
+4. No separate input reader thread (§2): the converter thread reads A and B by index straight from the input flow's ring, which holds far more than the delay. This saves a host copy of every input picture and a thread; the GPU keeps a cache of 6 pictures.
+5. M2 lab check with `mxl-frc-labtool` (a raw clip as a looped 1080p59.94 feed, and a grabber for the output) instead of mxl-test-player and mxl-webrtc-monitor: deterministic, no NMOS needed before M3. The full chain with the player and the monitor follows with M3.
+6. Until M3, NMOS is not built: `NMOS_ENABLE` is read and checked but ignored (a warning at start), and the route comes from `routes.json` (or `POST /api/v1/config/import`).

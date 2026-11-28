@@ -1,0 +1,11 @@
+mxl-frame-rate-converter is MIT licensed (LICENSE). It includes or links:
+
+- picojson (third_party/picojson), BSD 2-Clause, Copyright 2009-2010 Cybozu Labs, Inc., 2011-2014 Kazuho Oku.
+- doctest (third_party/doctest), MIT, Copyright 2016-2023 Viktor Kirilov.
+- MXL (dmf-mxl/mxl), Apache-2.0, linked as a shared library.
+- NVIDIA CUDA runtime and cuFFT, under the NVIDIA CUDA Toolkit licence; the image is based on the
+  nvidia/cuda runtime image.
+
+The logging, SHA-1, UUID, HTTP server, metrics, domain scan and NMOS id helpers (src/util, src/ops/httpserver.*,
+src/ops/metrics.*, src/domain, src/nmos/ids.*) come from the author's sibling function mxl-scopes (MIT,
+Copyright (c) 2026 Adrian Hilber), changed for this project.

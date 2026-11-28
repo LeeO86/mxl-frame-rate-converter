@@ -533,6 +533,14 @@ bool Engine::deviceAvailable(int device, std::string* name) {
     return true;
 }
 
+std::string Engine::cudaVersions() {
+    int drv = 0, rt = 0;
+    cudaDriverGetVersion(&drv);
+    cudaRuntimeGetVersion(&rt);
+    auto v = [](int x) { return std::to_string(x / 1000) + "." + std::to_string(x % 1000 / 10); };
+    return "driver " + v(drv) + ", runtime " + v(rt);
+}
+
 void Engine::uploadV210(int slot, const uint8_t* src, size_t stride) {
     Impl& d = *d_;
     d.checkSlot(slot);

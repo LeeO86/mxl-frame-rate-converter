@@ -1,0 +1,146 @@
+#include "config/config.hpp"
+
+#include "nmos/ids.hpp"
+#include "util/uuid.hpp"
+
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstdlib>
+
+namespace frc {
+
+namespace {
+
+const std::vector<SettingDef> kSchema = {
+    {"FRC_MODE", "motion", Apply::Live},
+    {"FRC_OUTPUT_RATE", "50", Apply::Flow},
+    {"FRC_DELAY_MS", "50", Apply::Restart},
+    {"FRC_SNAP", "0.02", Apply::Live},
+    {"FRC_ZERO_BONUS", "1.5", Apply::Live},
+    {"FRC_GPU", "0", Apply::Restart},
+    {"FRC_HOLD_MS", "1000", Apply::Live},
+    {"FRC_STATE_DIR", "/config", Apply::Restart},
+    {"FRC_CONFIG_FILE", "", Apply::Restart},
+    {"HOST_ID", "", Apply::Restart},
+    {"MXL_DOMAIN_SCAN_PATH", "/Volumes/mxl", Apply::Restart},
+    {"MXL_OUTPUT_DOMAIN_DIR", "", Apply::Restart},
+    {"MXL_OUTPUT_DOMAIN_ID", "", Apply::Restart},
+    {"MXL_HISTORY_DURATION_NS", "200000000", Apply::Restart},
+    {"MXL_CLEANUP_ON_EXIT", "false", Apply::Restart},
+    {"NMOS_ENABLE", "true", Apply::Restart},
+    {"NMOS_REGISTRY_ADDRESS", "", Apply::Restart},
+    {"NMOS_REGISTRY_PORT", "3210", Apply::Restart},
+    {"NMOS_QUERY_ADDRESS", "", Apply::Restart},
+    {"NMOS_QUERY_PORT", "3211", Apply::Restart},
+    {"NMOS_DNS_SD", "false", Apply::Restart},
+    {"NMOS_PORT", "3352", Apply::Restart},
+    {"NMOS_SEED", "", Apply::Restart},
+    {"NMOS_LABEL", "", Apply::Restart},
+    {"NMOS_HOST_ADDRESS", "", Apply::Restart},
+    {"NMOS_TAGS", "", Apply::Restart},
+    {"WEB_ENABLE", "true", Apply::Restart},
+    {"WEB_PORT", "8200", Apply::Restart},
+    {"LOG_LEVEL", "info", Apply::Restart},
+    {"LOG_FORMAT", "json", Apply::Restart},
+    {"SHUTDOWN_TIMEOUT_S", "10", Apply::Restart},
+};
+
+long long toInt(const std::string& key, const std::string& v, long long lo, long long hi) {
+    char* end = nullptr;
+    errno = 0;
+    long long n = std::strtoll(v.c_str(), &end, 10);
+    if (v.empty() || errno != 0 || *end != '\0' || n < lo || n > hi)
+        throw ConfigError(key + " must be a whole number from " + std::to_string(lo) + " to " + std::to_string(hi) + ", got '" + v + "'");
+    return n;
+}
+double toDouble(const std::string& key, const std::string& v, double lo, double hi) {
+    char* end = nullptr;
+    double d = std::strtod(v.c_str(), &end);
+    if (v.empty() || *end != '\0' || !(d >= lo && d <= hi))
+        throw ConfigError(key + " must be a number from " + std::to_string(lo) + " to " + std::to_string(hi) + ", got '" + v + "'");
+    return d;
+}
+bool toBool(const std::string& key, const std::string& v) {
+    if (v == "true" || v == "1") return true;
+    if (v == "false" || v == "0") return false;
+    throw ConfigError(key + " must be true or false, got '" + v + "'");
+}
+std::string oneOf(const std::string& key, const std::string& v, std::initializer_list<const char*> allowed) {
+    for (const char* a : allowed)
+        if (v == a) return v;
+    std::string list;
+    for (const char* a : allowed) list += std::string(list.empty() ? "" : ", ") + a;
+    throw ConfigError(key + " must be one of " + list + ", got '" + v + "'");
+}
+
+}  // namespace
+
+const std::vector<SettingDef>& settingSchema() { return kSchema; }
+
+std::optional<SettingDef> findSetting(const std::string& key) {
+    for (const auto& d : kSchema)
+        if (key == d.name) return d;
+    return std::nullopt;
+}
+
+std::string hostnameString() {
+    char name[256] = {};
+    if (gethostname(name, sizeof(name) - 1) != 0 || name[0] == '\0') return "frc";
+    return name;
+}
+
+Config loadConfig(const std::map<std::string, std::string>& env, const std::map<std::string, std::string>& file) {
+    for (const auto& [key, value] : file)
+        if (!findSetting(key)) throw ConfigError("unknown config key " + key + " in the config file");
+    auto get = [&](const char* key) -> std::string {
+        if (auto it = env.find(key); it != env.end()) return it->second;
+        if (auto it = file.find(key); it != file.end()) return it->second;
+        return findSetting(key)->defaultValue;
+    };
+    Config c;
+    c.mode = oneOf("FRC_MODE", get("FRC_MODE"), {"motion", "blend", "nearest"});
+    oneOf("FRC_OUTPUT_RATE", get("FRC_OUTPUT_RATE"), {"50"});   // 1.0: 50 only (§1.1)
+    c.delayMs = (int)toInt("FRC_DELAY_MS", get("FRC_DELAY_MS"), 40, 200);
+    c.snap = toDouble("FRC_SNAP", get("FRC_SNAP"), 0.0, 0.25);
+    c.zeroBonus = toDouble("FRC_ZERO_BONUS", get("FRC_ZERO_BONUS"), 0.0, 10.0);
+    c.gpu = (int)toInt("FRC_GPU", get("FRC_GPU"), 0, 63);
+    c.holdMs = (int)toInt("FRC_HOLD_MS", get("FRC_HOLD_MS"), 0, 60000);
+    c.stateDir = get("FRC_STATE_DIR");
+    if (c.stateDir.empty()) throw ConfigError("FRC_STATE_DIR must not be empty");
+    c.configFile = get("FRC_CONFIG_FILE");
+
+    c.hostId = get("HOST_ID");
+    if (c.hostId.empty()) c.hostId = hostnameString();
+    c.scanPath = get("MXL_DOMAIN_SCAN_PATH");
+    c.historyNs = (std::uint64_t)toInt("MXL_HISTORY_DURATION_NS", get("MXL_HISTORY_DURATION_NS"), 100000000LL, 10000000000LL);
+    c.cleanupOnExit = toBool("MXL_CLEANUP_ON_EXIT", get("MXL_CLEANUP_ON_EXIT"));
+    c.nmosEnable = toBool("NMOS_ENABLE", get("NMOS_ENABLE"));
+    c.nmosRegistryAddress = get("NMOS_REGISTRY_ADDRESS");
+    c.nmosRegistryPort = (int)toInt("NMOS_REGISTRY_PORT", get("NMOS_REGISTRY_PORT"), 1, 65535);
+    c.nmosQueryAddress = get("NMOS_QUERY_ADDRESS");
+    c.nmosQueryPort = (int)toInt("NMOS_QUERY_PORT", get("NMOS_QUERY_PORT"), 1, 65535);
+    c.nmosDnsSd = toBool("NMOS_DNS_SD", get("NMOS_DNS_SD"));
+    c.nmosPort = (int)toInt("NMOS_PORT", get("NMOS_PORT"), 1, 65534);
+    c.nmosSeed = get("NMOS_SEED");
+    if (c.nmosSeed.empty()) c.nmosSeed = c.hostId + "-frc";
+    c.nmosLabel = get("NMOS_LABEL");
+    c.nmosHostAddress = get("NMOS_HOST_ADDRESS");
+    c.nmosTags = get("NMOS_TAGS");
+    c.webEnable = toBool("WEB_ENABLE", get("WEB_ENABLE"));
+    c.webPort = (int)toInt("WEB_PORT", get("WEB_PORT"), 1, 65535);
+    c.logLevel = oneOf("LOG_LEVEL", get("LOG_LEVEL"), {"trace", "debug", "info", "warn", "error"});
+    c.logFormat = oneOf("LOG_FORMAT", get("LOG_FORMAT"), {"json", "text"});
+    c.shutdownTimeoutS = (int)toInt("SHUTDOWN_TIMEOUT_S", get("SHUTDOWN_TIMEOUT_S"), 1, 300);
+    if (c.webPort == c.nmosPort || c.webPort == c.nmosPort + 1) throw ConfigError("WEB_PORT collides with NMOS_PORT (+1)");
+
+    const NmosIds ids = makeNmosIds(c.nmosSeed);
+    c.outputDomainDir = get("MXL_OUTPUT_DOMAIN_DIR");
+    if (c.outputDomainDir.empty()) c.outputDomainDir = c.scanPath + "/frc-" + ids.domain.substr(0, 8);
+    c.outputDomainId = get("MXL_OUTPUT_DOMAIN_ID");
+    if (c.outputDomainId.empty()) c.outputDomainId = ids.domain;
+    else if (!isUuid(c.outputDomainId)) throw ConfigError("MXL_OUTPUT_DOMAIN_ID must be a UUID");
+    return c;
+}
+
+}  // namespace frc
