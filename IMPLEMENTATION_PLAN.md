@@ -57,13 +57,25 @@ Check: the lab run, `/metrics` numbers, a look at the output.
 
 Check: AMWA results; routing from a controller in the lab.
 
-**Part 1, 2026-11-28** (lab host, one A16, no registry: the lab network must not get one):
+**Done 2026-11-28** (lab host, one A16, no registry: the lab network must not get one):
 - The node: receiver `FRC In Video` (caps: v210, 1920×1080, 60000/1001, progressive), source, flow and sender `FRC Out Video` (50/1), group hints as §6.1, no custom tags.
 - IS-05 by hand on the Connection API v1.2: activate → `running` at 18.1 ms per picture and `routes.json` saved; `master_enable: false` → `not_routed`; enable again → `running`; a flow id that is not a UUID → 400, route unchanged; SIGTERM → 143; after the restart the route is back in the converter and in the receiver's `active` document.
 - NMOS port taken → exit 75. Unit tests 15 of 15.
 - Full chain (closes deviation 5): mxl-test-player 1.3.1 (a test clip converted to ProRes 1080p59.94, looped) → converter → mxl-webrtc-monitor 1.4.2, all routed with IS-05, no registry. The monitor shows the 1080p50 output with the player's burn-ins, sharp, no double images. 10 min: 30,002 output pictures, 0 late, 0 repeated, 0 late fallbacks, 0 missing pairs, 0 input resyncs; 17.9 ms average, 23.9 ms max; no errors in the log.
 - Found and fixed: the status page's mode menu was white with light text in WebKit (`color-scheme: dark` was missing).
-- AMWA: in CI only (`tests/nmos/amwa.sh`), see below.
+- AMWA in CI (`tests/nmos/amwa.sh`, nmos-testing 9001851, nmos-cpp registry, DNS-SD off), all results Pass or listed with a reason in `tests/nmos/amwa-expected-off.json`:
+
+  | Suite | Pass | Other (listed) |
+  | --- | --- | --- |
+  | IS-04-01 | 39 | 35: DNS-SD and IS-10 tests disabled, RTP-only tests, optional BCP-004-01 and BCP-002-02 items, 1 manual |
+  | IS-05-01 | 53 | 28: RTP-only tests, tests replaced by auto tests, IS-10 |
+  | IS-05-02 | 55 | 18: RTP receiver test, IS-10, set-up steps |
+  | BCP-007-03-01 | 55 | 18: IS-10, set-up steps, 1 manual (MXL reading starts and stops on activation: checked in the lab above) |
+
+  After SIGTERM the node and its device are gone from the registry.
+- Found and fixed on the way: `NMOS_QUERY_PORT` had a fixed default of 3211, so with any other registry port the node looked for its registration on the wrong port and `/readyz` never turned ready. The default is now the registration port + 1, as in the sibling functions. The CI runner also needed disk space freed for the CUDA build image plus nmos-cpp.
+
+M3 done.
 
 ## M4 — First test release
 
