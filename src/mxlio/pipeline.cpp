@@ -120,6 +120,8 @@ struct Pipeline::Impl {
         metrics.inc("frames_fallback_total", {{"reason", "late"}}, 0);
     }
 
+    std::string outputFlowId() const { return ids.flow(std::to_string(kW) + "x" + std::to_string(kH) + "p50"); }
+
     Live liveSettings() {
         std::lock_guard l{liveMu};
         return live;
@@ -444,7 +446,7 @@ struct Pipeline::Impl {
         mxlGarbageCollectFlows(instance);
         OutputView view;
         view.domainId = domainId;
-        view.flowId = ids.flow(std::to_string(kW) + "x" + std::to_string(kH) + "p50");
+        view.flowId = outputFlowId();
         mxlFlowWriter writer = nullptr;
         auto open = [&] {
             mxlFlowConfigInfo fc{};
@@ -554,5 +556,6 @@ void Pipeline::removeOwnDomain() {
 }
 
 std::string Pipeline::domainId() const { return impl_->domainId; }
+std::string Pipeline::outputFlowId() const { return impl_->outputFlowId(); }
 
 }  // namespace frc

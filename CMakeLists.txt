@@ -10,6 +10,8 @@ endif()
 
 option(FRC_BUILD_TESTS "Build the tests" ON)
 option(FRC_WITH_CUDA "Build the CUDA engine" ON)
+option(FRC_WITH_NMOS "Link Sony nmos-cpp (the NMOS node, §5, §6.1)" OFF)
+set(NMOS_CPP_DIR "" CACHE PATH "Path to sony/nmos-cpp Development/")
 
 set(FRC_MXL_REVISION "unknown" CACHE STRING "MXL revision the app is built against (the image label)")
 # -Wno-maybe-uninitialized: a GCC 13 false positive inside picojson when it is inlined.
@@ -31,6 +33,7 @@ add_library(frc-core STATIC
     src/ops/api.cpp
     src/ops/httpserver.cpp
     src/ops/metrics.cpp
+    src/util/httpclient.cpp
     src/util/logging.cpp
     src/util/sha1.cpp
     src/util/uuid.cpp
@@ -61,9 +64,26 @@ if(FRC_WITH_CUDA)
     # The MXL function itself (§2): needs libmxl.
     find_package(mxl CONFIG QUIET)
     if(mxl_FOUND)
-        add_executable(mxl-frame-rate-converter src/main.cpp src/mxlio/pipeline.cpp)
+        add_executable(mxl-frame-rate-converter src/main.cpp src/mxlio/pipeline.cpp src/nmos/node.cpp)
         target_link_libraries(mxl-frame-rate-converter PRIVATE frc-engine mxl::mxl)
         target_compile_options(mxl-frame-rate-converter PRIVATE ${FRC_WARNINGS})
+        if(FRC_WITH_NMOS)
+            if(NOT NMOS_CPP_DIR)
+                message(FATAL_ERROR "FRC_WITH_NMOS=ON needs -DNMOS_CPP_DIR")
+            endif()
+            # As mxl-scopes: nmos-cpp builds as C++17, without its examples, tests and Avahi.
+            set(NMOS_CPP_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+            set(NMOS_CPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+            set(NMOS_CPP_USE_SUPPLIED_JSON_SCHEMA_VALIDATOR ON CACHE BOOL "" FORCE)
+            set(NMOS_CPP_USE_SUPPLIED_JWT_CPP ON CACHE BOOL "" FORCE)
+            set(NMOS_CPP_USE_AVAHI OFF CACHE BOOL "" FORCE)
+            set(CMAKE_CXX_STANDARD 17)
+            add_subdirectory(${NMOS_CPP_DIR} ${CMAKE_BINARY_DIR}/nmos-cpp EXCLUDE_FROM_ALL)
+            set(CMAKE_CXX_STANDARD 20)
+            target_compile_definitions(mxl-frame-rate-converter PRIVATE FRC_WITH_NMOS=1)
+            target_link_libraries(mxl-frame-rate-converter PRIVATE nmos-cpp::nmos-cpp)
+            set_source_files_properties(src/nmos/node.cpp PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON COMPILE_OPTIONS "-w")
+        endif()
         # Lab helper: a 1080p59.94 feed and an output grabber (tests/tools/labtool.cpp).
         add_executable(mxl-frc-labtool tests/tools/labtool.cpp)
         target_include_directories(mxl-frc-labtool PRIVATE tools)

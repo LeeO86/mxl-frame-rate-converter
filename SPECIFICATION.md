@@ -207,7 +207,7 @@ Precedence: environment > `FRC_CONFIG_FILE` (flat JSON) > defaults. Invalid conf
 
 ### 7.2 Platform settings
 
-The sibling set, with these defaults: `MXL_DOMAIN_SCAN_PATH` `/Volumes/mxl`, `MXL_OUTPUT_DOMAIN_DIR` `/Volumes/mxl/frc-<seed-short>`, `MXL_OUTPUT_DOMAIN_ID`, `MXL_HISTORY_DURATION_NS`, `MXL_CLEANUP_ON_EXIT`, `NMOS_ENABLE`, `NMOS_REGISTRY_ADDRESS`/`_PORT`, `NMOS_QUERY_ADDRESS`/`_PORT`, `NMOS_DNS_SD`, `NMOS_PORT` 3352, `NMOS_SEED` `<HOST_ID>-frc`, `NMOS_LABEL`, `NMOS_HOST_ADDRESS`, `NMOS_TAGS`, `WEB_ENABLE`, `WEB_PORT` 8200, `LOG_LEVEL`, `LOG_FORMAT`, `SHUTDOWN_TIMEOUT_S`. Same meaning as in mxl-scopes §8.2.
+The sibling set, with these defaults: `MXL_DOMAIN_SCAN_PATH` `/Volumes/mxl`, `MXL_OUTPUT_DOMAIN_DIR` `/Volumes/mxl/frc-<seed-short>`, `MXL_OUTPUT_DOMAIN_ID`, `MXL_HISTORY_DURATION_NS`, `MXL_CLEANUP_ON_EXIT`, `NMOS_ENABLE`, `NMOS_REGISTRY_ADDRESS`/`_PORT`, `NMOS_QUERY_ADDRESS`/`_PORT` (default: the registry address and the registration port + 1), `NMOS_DNS_SD`, `NMOS_PORT` 3352, `NMOS_SEED` `<HOST_ID>-frc`, `NMOS_LABEL`, `NMOS_HOST_ADDRESS`, `NMOS_TAGS`, `WEB_ENABLE`, `WEB_PORT` 8200, `LOG_LEVEL`, `LOG_FORMAT`, `SHUTDOWN_TIMEOUT_S`. Same meaning as in mxl-scopes §8.2.
 
 ---
 
@@ -215,7 +215,7 @@ The sibling set, with these defaults: `MXL_DOMAIN_SCAN_PATH` `/Volumes/mxl`, `MX
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/api/v1/info` | version, MXL revision, GPU name and driver, CUDA version |
+| GET | `/api/v1/info` | version, MXL revision, GPU name and driver, CUDA version, NMOS node, device, receiver and sender ids |
 | GET | `/api/v1/status` (also `/statusz`) | input, output, converter (mode, effective mode, delay, ms per picture), NMOS |
 | GET/PUT | `/api/v1/config` | flat key update; `restart_required` |
 | GET | `/api/v1/config/export`, POST `/api/v1/config/import`, GET `/api/v1/config/env` | as the siblings |
@@ -237,6 +237,7 @@ As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback
 - Image `ghcr.io/leeo86/mxl-frame-rate-converter`. **Private until the first test release** (the maintainer, 2026-11-27); the platform pulls it with a read-only credential through its registry mirror. Tags on `vX.Y.Z`: `X.Y.Z`, `X.Y`, `X`; `main`: `nightly-dev`, `git-<sha7>`. Labels as the siblings, plus `io.dmf.mxl.revision`.
 - `NVIDIA_DRIVER_CAPABILITIES=compute,utility`.
 - `deploy/k8s/deployment.yaml`: one GPU (`nvidia.com/gpu: 1`), pod network, uid 1000, MXL `hostPath`, `/config`, probes.
+- `docker/docker-compose.demo.yaml`: one machine with a GPU (registry, synthetic 1080p59.94 feed, converter, IS-05 route, Prometheus, Grafana with `deploy/grafana/mxl-frame-rate-converter.json`).
 - GPU sharing: the platform's GPU slots are time-sliced. A real-time converter at 13–21 ms per picture on an A16 GPU needs most of a 20 ms frame, so it SHOULD get a GPU of its own or an MPS share with a guaranteed part (open question 3). On an A4000-class GPU the estimate is about 4 ms per picture.
 
 ## 12. Performance targets
@@ -252,7 +253,8 @@ As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback
 
 - **Unit (no GPU, no libmxl):** timing (α and pair choice for 59.94 → 50 over a long stretch: every output time once, five out per six in, no drift after 24 h of indexes), v210 pack and unpack, CPU blend and black, config and its store, routes, REST and probes.
 - **GPU (skips with exit 77 without a GPU):** synthetic moving textures (pan, two objects crossing, still areas): motion above 40 dB and at least 10 dB better than blend, a still picture stays bit-exact, α = 0 gives `A`.
-- **Lab:** `mxl-frc-eval` on the test clips (§4.7) after every change to the engine, plus a visual check of crops (thin lines, picture border, crossing objects). 1 h run on the lab host with `mxl-frc-labtool feed` as the source (a test clip, looped) and `mxl-frc-labtool grab` for a look at the output.
+- **Lab:** `mxl-frc-eval` on the test clips (§4.7) after every change to the engine, plus a visual check of crops (thin lines, picture border, crossing objects). 1 h run on the lab host with `mxl-frc-labtool feed` as the source (a test clip, looped) and `mxl-frc-labtool grab` for a look at the output. Routing with IS-05 (activate, disable, restart restores the route).
+- **NMOS (CI):** AMWA nmos-testing IS-04-01, IS-05-01, IS-05-02 and BCP-007-03-01 against the node in the image, with an nmos-cpp registry and DNS-SD off (`tests/nmos/amwa.sh`). Every result that is not Pass is listed with its reason in `tests/nmos/amwa-expected-off.json`; any other result fails the job. After the last suite the node must be gone from the registry. Never in the lab: the registry's mDNS responder would announce itself there.
 
 ## 14. Open questions
 

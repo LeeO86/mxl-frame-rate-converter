@@ -1,0 +1,139 @@
+# Example (SPECIFICATION §11): the pod network, the standard environment names, probes, one GPU,
+# the MXL root hostPath and a writable /config, no hostIPC. Pin the image by a released tag (and by
+# digest on the platform). Adapted from mxl-scopes deploy/k8s/deployment.yaml (MIT, same author).
+# Resources: the motion path runs on the GPU; the process itself uploads, downloads and writes
+# (target < 0.5 core, < 1 GB RSS, < 512 MB GPU memory, §12). FRC_DELAY_MS 50 is for an
+# A4000-class GPU; an A16-class GPU needs 80.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mxl-frame-rate-converter
+  labels:
+    app: mxl-frame-rate-converter
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: mxl-frame-rate-converter
+  template:
+    metadata:
+      labels:
+        app: mxl-frame-rate-converter
+        io.dmf.mxl.revision: "218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7"
+    spec:
+      # > SHUTDOWN_TIMEOUT_S (10).
+      terminationGracePeriodSeconds: 20
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        supplementalGroups: [1000]
+      containers:
+        - name: frc
+          image: ghcr.io/leeo86/mxl-frame-rate-converter:0.1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: web
+              containerPort: 8200
+            - name: nmos
+              containerPort: 3352
+          env:
+            - name: HOST_ID
+              value: production-frc1
+            - name: NMOS_SEED
+              value: production-frc1
+            - name: NMOS_LABEL
+              value: production-frc1
+            - name: NMOS_TAGS
+              value: '{"urn:x-example:production":["production"],"urn:x-example:function":["frc1"]}'
+            - name: NMOS_HOST_ADDRESS
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: NMOS_REGISTRY_ADDRESS
+              value: nmos-registry
+            - name: NMOS_REGISTRY_PORT
+              value: "3210"
+            - name: NMOS_DNS_SD
+              value: "false"
+            - name: WEB_PORT
+              value: "8200"
+            - name: NMOS_PORT
+              value: "3352"
+            - name: MXL_DOMAIN_SCAN_PATH
+              value: /Volumes/mxl
+            # Directly below MXL_DOMAIN_SCAN_PATH; the stable id from the platform.
+            - name: MXL_OUTPUT_DOMAIN_DIR
+              value: /Volumes/mxl/production-frc1
+            - name: MXL_OUTPUT_DOMAIN_ID
+              value: 3c9d6f2e-8b1a-5e47-a0d3-6f4b2c1e9a75
+            - name: MXL_CLEANUP_ON_EXIT
+              value: "true"
+            - name: FRC_STATE_DIR
+              value: /config
+            - name: FRC_MODE
+              value: motion
+            - name: FRC_DELAY_MS
+              value: "50"
+            - name: SHUTDOWN_TIMEOUT_S
+              value: "10"
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: web
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: web
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 1Gi
+              nvidia.com/gpu: 1
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: mxl
+              mountPath: /Volumes/mxl
+            - name: config
+              mountPath: /config
+      volumes:
+        - name: mxl
+          hostPath:
+            path: /Volumes/mxl
+            type: Directory
+        - name: config
+          persistentVolumeClaim:
+            claimName: mxl-frame-rate-converter-config
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mxl-frame-rate-converter-config
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 100Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mxl-frame-rate-converter
+spec:
+  selector:
+    app: mxl-frame-rate-converter
+  ports:
+    - name: web
+      port: 8200
+      targetPort: web
+    - name: nmos
+      port: 3352
+      targetPort: nmos

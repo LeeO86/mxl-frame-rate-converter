@@ -1,8 +1,11 @@
 #include "config/config.hpp"
 
 #include "nmos/ids.hpp"
+#include "util/jsonutil.hpp"
 #include "util/uuid.hpp"
 
+#include <arpa/inet.h>
+#include <ifaddrs.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -32,7 +35,7 @@ const std::vector<SettingDef> kSchema = {
     {"NMOS_REGISTRY_ADDRESS", "", Apply::Restart},
     {"NMOS_REGISTRY_PORT", "3210", Apply::Restart},
     {"NMOS_QUERY_ADDRESS", "", Apply::Restart},
-    {"NMOS_QUERY_PORT", "3211", Apply::Restart},
+    {"NMOS_QUERY_PORT", "", Apply::Restart},
     {"NMOS_DNS_SD", "false", Apply::Restart},
     {"NMOS_PORT", "3352", Apply::Restart},
     {"NMOS_SEED", "", Apply::Restart},
@@ -72,6 +75,40 @@ std::string oneOf(const std::string& key, const std::string& v, std::initializer
     std::string list;
     for (const char* a : allowed) list += std::string(list.empty() ? "" : ", ") + a;
     throw ConfigError(key + " must be one of " + list + ", got '" + v + "'");
+}
+
+// An address a controller can reach: IPv4, not 0.0.0.0, not loopback.
+bool announceableIpv4(const std::string& text) {
+    in_addr addr{};
+    return inet_pton(AF_INET, text.c_str(), &addr) == 1 && text != "0.0.0.0" && text.rfind("127.", 0) != 0;
+}
+std::string firstNonLoopbackIpv4() {
+    ifaddrs* list = nullptr;
+    if (getifaddrs(&list) != 0) return {};
+    std::string found;
+    for (auto* item = list; item && found.empty(); item = item->ifa_next) {
+        if (!item->ifa_addr || item->ifa_addr->sa_family != AF_INET) continue;
+        char buf[INET_ADDRSTRLEN] = {};
+        if (inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(item->ifa_addr)->sin_addr, buf, sizeof(buf)) && announceableIpv4(buf)) found = buf;
+    }
+    freeifaddrs(list);
+    return found;
+}
+// NMOS_TAGS: {"name": ["value", ...], ...}
+std::map<std::string, std::vector<std::string>> parseNmosTags(const std::string& text) {
+    std::map<std::string, std::vector<std::string>> tags;
+    if (text.empty()) return tags;
+    std::string error;
+    const auto root = json::parse(text, error);
+    if (!error.empty() || !root.is<picojson::object>()) throw ConfigError("NMOS_TAGS must be a JSON object of string arrays");
+    for (const auto& [name, value] : root.get<picojson::object>()) {
+        if (!value.is<picojson::array>()) throw ConfigError("NMOS_TAGS value for " + name + " must be an array of strings");
+        for (const auto& item : value.get<picojson::array>()) {
+            if (!item.is<std::string>()) throw ConfigError("NMOS_TAGS value for " + name + " must be an array of strings");
+            tags[name].push_back(item.get<std::string>());
+        }
+    }
+    return tags;
 }
 
 }  // namespace
@@ -117,16 +154,20 @@ Config loadConfig(const std::map<std::string, std::string>& env, const std::map<
     c.cleanupOnExit = toBool("MXL_CLEANUP_ON_EXIT", get("MXL_CLEANUP_ON_EXIT"));
     c.nmosEnable = toBool("NMOS_ENABLE", get("NMOS_ENABLE"));
     c.nmosRegistryAddress = get("NMOS_REGISTRY_ADDRESS");
-    c.nmosRegistryPort = (int)toInt("NMOS_REGISTRY_PORT", get("NMOS_REGISTRY_PORT"), 1, 65535);
+    c.nmosRegistryPort = (int)toInt("NMOS_REGISTRY_PORT", get("NMOS_REGISTRY_PORT"), 1, 65534);
     c.nmosQueryAddress = get("NMOS_QUERY_ADDRESS");
-    c.nmosQueryPort = (int)toInt("NMOS_QUERY_PORT", get("NMOS_QUERY_PORT"), 1, 65535);
+    if (c.nmosQueryAddress.empty()) c.nmosQueryAddress = c.nmosRegistryAddress;
+    // Empty: the registration port + 1, as the sibling functions and the usual nmos-cpp registry.
+    c.nmosQueryPort = get("NMOS_QUERY_PORT").empty() ? c.nmosRegistryPort + 1 : (int)toInt("NMOS_QUERY_PORT", get("NMOS_QUERY_PORT"), 1, 65535);
     c.nmosDnsSd = toBool("NMOS_DNS_SD", get("NMOS_DNS_SD"));
     c.nmosPort = (int)toInt("NMOS_PORT", get("NMOS_PORT"), 1, 65534);
     c.nmosSeed = get("NMOS_SEED");
     if (c.nmosSeed.empty()) c.nmosSeed = c.hostId + "-frc";
     c.nmosLabel = get("NMOS_LABEL");
     c.nmosHostAddress = get("NMOS_HOST_ADDRESS");
-    c.nmosTags = get("NMOS_TAGS");
+    if (c.nmosHostAddress.empty()) c.nmosHostAddress = firstNonLoopbackIpv4();
+    if (c.nmosEnable && !announceableIpv4(c.nmosHostAddress)) throw ConfigError("NMOS_HOST_ADDRESS must be a non-loopback IPv4 address");
+    c.nmosTags = parseNmosTags(get("NMOS_TAGS"));
     c.webEnable = toBool("WEB_ENABLE", get("WEB_ENABLE"));
     c.webPort = (int)toInt("WEB_PORT", get("WEB_PORT"), 1, 65535);
     c.logLevel = oneOf("LOG_LEVEL", get("LOG_LEVEL"), {"trace", "debug", "info", "warn", "error"});

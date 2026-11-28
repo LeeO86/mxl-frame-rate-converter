@@ -1,12 +1,18 @@
 # syntax=docker/dockerfile:1
 # The function image (SPECIFICATION §3, §11): CUDA runtime base, uid 1000. MXL_REF is the MXL pin
-# (also the io.dmf.mxl.revision label). nmos-cpp comes with M3.
+# (also the io.dmf.mxl.revision label). NMOS_CPP_REF is the nmos-cpp pin of the sibling functions.
 ARG CUDA_VERSION=12.6.3
 
 FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu24.04 AS build
 ARG MXL_REF=218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
+ARG NMOS_CPP_REF=fe303849527394b03bdedc8f161f377fe458bb62
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         build-essential cmake ninja-build git pkg-config curl zip unzip tar ca-certificates python3 \
+        bison flex autoconf automake libtool \
+        libboost-system-dev libboost-thread-dev libboost-chrono-dev \
+        libboost-date-time-dev libboost-regex-dev libboost-random-dev \
+        libboost-filesystem-dev libcpprest-dev nlohmann-json3-dev \
+        libssl-dev uuid-dev libavahi-compat-libdnssd-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # libmxl at the pin, its dependencies through vcpkg (as the sibling functions).
@@ -29,6 +35,11 @@ RUN cmake -S /tmp/mxl -B /tmp/mxl/build -G Ninja \
     && cmake --build /tmp/mxl/build -j"$(nproc)" \
     && cmake --install /tmp/mxl/build
 
+RUN git init /opt/nmos-cpp \
+    && git -C /opt/nmos-cpp remote add origin https://github.com/sony/nmos-cpp.git \
+    && git -C /opt/nmos-cpp fetch --depth 1 origin "${NMOS_CPP_REF}" \
+    && git -C /opt/nmos-cpp checkout FETCH_HEAD
+
 WORKDIR /src
 COPY CMakeLists.txt ./
 COPY src/ src/
@@ -36,6 +47,7 @@ COPY tools/ tools/
 COPY tests/ tests/
 COPY third_party/ third_party/
 RUN cmake -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFRC_MXL_REVISION="${MXL_REF}" \
+        -DFRC_WITH_NMOS=ON -DNMOS_CPP_DIR=/opt/nmos-cpp/Development \
         -DCMAKE_PREFIX_PATH="/opt/mxl;/tmp/mxl/build/vcpkg_installed/x64-linux" \
     && cmake --build /build -j"$(nproc)" \
     && /build/unit-tests
@@ -43,6 +55,9 @@ RUN cmake -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFRC_MXL_REVISION="${MX
 FROM nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu24.04 AS runtime
 ARG MXL_REF=218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
 ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates libcpprest2.10 libboost-chrono1.83.0t64 libboost-thread1.83.0 libssl3t64 libavahi-compat-libdnssd1 \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=build /opt/mxl/lib/ /usr/local/lib/
 COPY --from=build /tmp/mxl/build/vcpkg_installed/x64-linux/lib/ /usr/local/lib/
 COPY --from=build /build/mxl-frame-rate-converter /build/mxl-frc-eval /build/mxl-frc-labtool /build/gpu-tests /usr/local/bin/
@@ -51,6 +66,6 @@ LABEL io.dmf.mxl.revision="${MXL_REF}"
 # The CUDA image has a user with uid 1000 already (ubuntu); /config is the state directory.
 RUN ldconfig && mkdir -p /config && chown 1000:1000 /config
 USER 1000:1000
-# Web, REST, probes, metrics; NMOS (+1 reserved) from M3.
+# Web, REST, probes, metrics; NMOS Node and Connection APIs (+1 reserved).
 EXPOSE 8200 3352 3353
 ENTRYPOINT ["/usr/local/bin/mxl-frame-rate-converter"]

@@ -1,3 +1,4 @@
+#include "nmos/ids.hpp"
 #include "ops/api.hpp"
 
 #include <doctest/doctest.h>
@@ -42,6 +43,12 @@ TEST_CASE("api: probes, status, config") {
     CHECK(status.status == 200);
     CHECK(status.body.find("\"state\":\"not_routed\"") != std::string::npos);
     CHECK(api.handle(req("GET", "/")).body.find("Frame Rate Converter") != std::string::npos);
+    CHECK(api.handle(req("GET", "/api/v1/info")).body.find("\"receiver_id\":\"" + frc::makeNmosIds(store.effectiveConfig().nmosSeed).receiver) != std::string::npos);
+    frc::NmosView nm;
+    nm.registered = false;   // a registry that does not know the node yet
+    state.setNmos(nm);
+    CHECK(api.handle(req("GET", "/readyz")).status == 503);
+    state.setNmos(frc::NmosView{});
 
     auto put = api.handle(req("PUT", "/api/v1/config", "{\"FRC_MODE\":\"blend\"}"));
     CHECK(put.status == 200);

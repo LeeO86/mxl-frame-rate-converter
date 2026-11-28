@@ -26,6 +26,7 @@ public:
     // Deletes the output domain directory if this process created it (MXL_CLEANUP_ON_EXIT).
     void removeOwnDomain();
     std::string domainId() const;
+    std::string outputFlowId() const;   // UUIDv5 from NMOS_SEED (§6.1)
 
 private:
     struct Impl;

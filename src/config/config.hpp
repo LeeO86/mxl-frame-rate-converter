@@ -46,7 +46,7 @@ struct Config {
     std::string nmosSeed;
     std::string nmosLabel;
     std::string nmosHostAddress;
-    std::string nmosTags;
+    std::map<std::string, std::vector<std::string>> nmosTags;   // on the node and the device
     bool webEnable = true;
     int webPort = 8200;
     std::string logLevel = "info";

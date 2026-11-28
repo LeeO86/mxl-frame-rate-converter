@@ -57,6 +57,26 @@ Check: the lab run, `/metrics` numbers, a look at the output.
 
 Check: AMWA results; routing from a controller in the lab.
 
+**Done 2026-11-28** (lab host, one A16, no registry: the lab network must not get one):
+- The node: receiver `FRC In Video` (caps: v210, 1920×1080, 60000/1001, progressive), source, flow and sender `FRC Out Video` (50/1), group hints as §6.1, no custom tags.
+- IS-05 by hand on the Connection API v1.2: activate → `running` at 18.1 ms per picture and `routes.json` saved; `master_enable: false` → `not_routed`; enable again → `running`; a flow id that is not a UUID → 400, route unchanged; SIGTERM → 143; after the restart the route is back in the converter and in the receiver's `active` document.
+- NMOS port taken → exit 75. Unit tests 15 of 15.
+- Full chain (closes deviation 5): mxl-test-player 1.3.1 (a test clip converted to ProRes 1080p59.94, looped) → converter → mxl-webrtc-monitor 1.4.2, all routed with IS-05, no registry. The monitor shows the 1080p50 output with the player's burn-ins, sharp, no double images. 10 min: 30,002 output pictures, 0 late, 0 repeated, 0 late fallbacks, 0 missing pairs, 0 input resyncs; 17.9 ms average, 23.9 ms max; no errors in the log.
+- Found and fixed: the status page's mode menu was white with light text in WebKit (`color-scheme: dark` was missing).
+- AMWA in CI (`tests/nmos/amwa.sh`, nmos-testing 9001851, nmos-cpp registry, DNS-SD off), all results Pass or listed with a reason in `tests/nmos/amwa-expected-off.json`:
+
+  | Suite | Pass | Other (listed) |
+  | --- | --- | --- |
+  | IS-04-01 | 39 | 35: DNS-SD and IS-10 tests disabled, RTP-only tests, optional BCP-004-01 and BCP-002-02 items, 1 manual |
+  | IS-05-01 | 53 | 28: RTP-only tests, tests replaced by auto tests, IS-10 |
+  | IS-05-02 | 55 | 18: RTP receiver test, IS-10, set-up steps |
+  | BCP-007-03-01 | 55 | 18: IS-10, set-up steps, 1 manual (MXL reading starts and stops on activation: checked in the lab above) |
+
+  After SIGTERM the node and its device are gone from the registry.
+- Found and fixed on the way: `NMOS_QUERY_PORT` had a fixed default of 3211, so with any other registry port the node looked for its registration on the wrong port and `/readyz` never turned ready. The default is now the registration port + 1, as in the sibling functions. The CI runner also needed disk space freed for the CUDA build image plus nmos-cpp.
+
+M3 done.
+
 ## M4 — First test release
 
 - Performance on an A4000-class GPU and on the lab GPU (`docs/performance.md`).
@@ -69,6 +89,6 @@ Check: AMWA results; routing from a controller in the lab.
 1. 1.0 uses only the pictures A and B (§2.1, §4). The prototype's one-sided occlusion errors needed P and N but made the result worse, so they are off; P and N return with the occlusion work of M1. Minimum delay drops to one input frame plus processing; default 50 ms.
 2. M1 "picture border" item dropped: the glitch seen in the prototype crops was at a face outline, not at the picture border; propagation fixed it.
 3. M1 occlusion item dropped. The error maps of the worst test pictures show thin lines along all edges (zoom while driving, bending cloth), not bands at object edges. With only A and B there is no signal for which side is hidden; P and N need straight motion over 4 frames in the test (twice the real gap), which made them fail before. Revisit only if lab pictures show halos at object edges.
-4. No separate input reader thread (§2): the converter thread reads A and B by index straight from the input flow's ring, which holds far more than the delay. This saves a host copy of every input picture and a thread; the GPU keeps a cache of 6 pictures.
-5. M2 lab check with `mxl-frc-labtool` (a raw clip as a looped 1080p59.94 feed, and a grabber for the output) instead of mxl-test-player and mxl-webrtc-monitor: deterministic, no NMOS needed before M3. The full chain with the player and the monitor follows with M3.
-6. Until M3, NMOS is not built: `NMOS_ENABLE` is read and checked but ignored (a warning at start), and the route comes from `routes.json` (or `POST /api/v1/config/import`).
+4. No separate input reader thread (§2): the converter thread reads A and B by index straight from the input flow's ring, which holds far more than the delay. This saves a host copy of every input picture and a thread; the GPU keeps a cache of 3 pictures (6 until the M2 simplifications).
+5. M2 lab check with `mxl-frc-labtool` (a raw clip as a looped 1080p59.94 feed, and a grabber for the output) instead of mxl-test-player and mxl-webrtc-monitor: deterministic, no NMOS needed before M3. The full chain with the player and the monitor followed in M3 part 1.
+6. Until M3 (now ended), NMOS was not built: `NMOS_ENABLE` was read and checked but ignored (a warning at start), and the route came from `routes.json` (or `POST /api/v1/config/import`).

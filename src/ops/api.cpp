@@ -1,5 +1,6 @@
 #include "ops/api.hpp"
 
+#include "nmos/ids.hpp"
 #include "ops/page.hpp"
 #include "util/jsonutil.hpp"
 #include "util/logging.hpp"
@@ -45,12 +46,13 @@ bool Api::live() const {
     return fresh(state_.converterBeat()) && fresh(state_.writerBeat());
 }
 
-bool Api::ready() const { return live() && state_.output().writing; }
+bool Api::ready() const { return live() && state_.output().writing && state_.nmos().registered; }
 
 std::string Api::statusJson() const {
     const InputView in = state_.input();
     const ConverterView cv = state_.converter();
     const OutputView out = state_.output();
+    const NmosView nm = state_.nmos();
     std::ostringstream o;
     o << "{\"version\":" << quote(build_.version) << ",\"live\":" << boolean(live()) << ",\"ready\":" << boolean(ready())
       << ",\"input\":{\"state\":" << quote(in.state) << ",\"reason\":" << quote(in.reason) << ",\"label\":" << quote(in.label)
@@ -63,7 +65,8 @@ std::string Api::statusJson() const {
       << ",\"fallback_late\":" << cv.fallbackLate << ",\"pairs_missing\":" << cv.pairsMissing << "}"
       << ",\"output\":{\"domain_id\":" << quote(out.domainId) << ",\"flow_id\":" << quote(out.flowId) << ",\"format\":\"1080p50\",\"writing\":"
       << boolean(out.writing) << ",\"frames\":" << out.frames << ",\"late\":" << out.late << ",\"repeated\":" << out.repeated << "}"
-      << ",\"nmos\":{\"enabled\":false,\"note\":\"NMOS comes with M3\"}}";
+      << ",\"nmos\":{\"enabled\":" << boolean(nm.enabled) << ",\"registered\":" << boolean(nm.registered) << ",\"registry\":" << quote(nm.registry)
+      << ",\"node_id\":" << quote(nm.nodeId) << ",\"activations\":" << nm.activations << "}}";
     return o.str();
 }
 
@@ -170,8 +173,10 @@ HttpResponse Api::handle(const HttpRequest& request) {
     if ((path == "/statusz" || path == "/api/v1/status") && method == "GET") return jsonResponse(200, statusJson());
     if (path == "/api/v1/info" && method == "GET") {
         const auto cv = state_.converter();
+        const auto ids = makeNmosIds(store_.effectiveConfig().nmosSeed);
         return jsonResponse(200, "{\"name\":\"mxl-frame-rate-converter\",\"version\":" + quote(build_.version) + ",\"mxl_revision\":" + quote(build_.mxlRevision) +
-                             ",\"gpu\":" + quote(cv.gpu) + ",\"cuda\":" + quote(build_.cuda) + "}");
+                             ",\"gpu\":" + quote(cv.gpu) + ",\"cuda\":" + quote(build_.cuda) + ",\"node_id\":" + quote(ids.node) +
+                             ",\"device_id\":" + quote(ids.device) + ",\"receiver_id\":" + quote(ids.receiver) + ",\"sender_id\":" + quote(ids.sender) + "}");
     }
     if (path == "/api/v1/config") {
         if (method == "GET") return jsonResponse(200, configJson());

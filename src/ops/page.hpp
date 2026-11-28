@@ -6,7 +6,7 @@ inline constexpr const char* kStatusPage = R"HTML(<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Frame Rate Converter</title>
 <style>
-:root{--bg:#14161a;--panel:#1d2026;--line:#2c3038;--text:#e6e8eb;--muted:#9aa0a8;--ok:#3fb950;--warn:#d29922;--bad:#f85149;--accent:#58a6ff}
+:root{color-scheme:dark;--bg:#14161a;--panel:#1d2026;--line:#2c3038;--text:#e6e8eb;--muted:#9aa0a8;--ok:#3fb950;--warn:#d29922;--bad:#f85149;--accent:#58a6ff}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,sans-serif}
 header{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 h1{font-size:17px;margin:0;font-weight:600}.ver{color:var(--muted)}
@@ -34,6 +34,8 @@ table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;bord
 <section><h2>Output</h2><dl>
 <dt>Format</dt><dd>1080p50 v210</dd><dt>Writing</dt><dd id="out_w"></dd><dt>Frames</dt><dd id="out_f"></dd>
 <dt>Repeated</dt><dd id="out_r"></dd><dt>Late</dt><dd id="out_l"></dd><dt>Domain</dt><dd id="out_d"></dd><dt>Flow</dt><dd id="out_fl"></dd></dl></section>
+<section><h2>NMOS</h2><dl>
+<dt>Registry</dt><dd id="nm_reg"></dd><dt>Registered</dt><dd id="nm_up"></dd><dt>Activations</dt><dd id="nm_act"></dd><dt>Node</dt><dd id="nm_node"></dd></dl></section>
 <section style="grid-column:1/-1"><h2>Settings</h2><table id="cfg"></table></section>
 </main>
 <script>
@@ -52,6 +54,7 @@ async function poll(){
   set('ms','last '+c.ms_last.toFixed(1)+' · avg '+c.ms_avg.toFixed(1)+' · max '+c.ms_max.toFixed(1));
   set('interp',c.interpolated);set('copied',c.copied);set('late',c.fallback_late);set('missing',c.pairs_missing);
   const o=s.output;set('out_w',o.writing?'yes':'no');set('out_f',o.frames);set('out_r',o.repeated);set('out_l',o.late);set('out_d',o.domain_id);set('out_fl',o.flow_id);
+  const n=s.nmos;set('nm_reg',n.enabled?(n.registry||'none'):'NMOS off');set('nm_up',n.enabled&&n.registry?(n.registered?'yes':'no'):'—');set('nm_act',n.activations);set('nm_node',n.node_id);
  }catch(e){const h=$('health');h.textContent='offline';h.className='pill bad'}
 }
 async function loadCfg(){

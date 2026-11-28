@@ -8,7 +8,7 @@
 
 namespace frc {
 
-// The one input route (§5), from routes.json (IS-05 from M3).
+// The one input route (§5): set by IS-05, saved in routes.json.
 struct Route {
     bool enable = false;
     std::string domainId, flowId, senderId;
@@ -46,6 +46,14 @@ struct OutputView {
     std::uint64_t frames = 0, late = 0, repeated = 0;
 };
 
+struct NmosView {
+    bool enabled = false;
+    bool registered = true;   // true without a registry
+    std::string registry;     // host:port, empty without one
+    std::string nodeId;
+    std::uint64_t activations = 0;
+};
+
 class AppState {
 public:
     void setInput(const InputView& v) { std::lock_guard l{mu_}; input_ = v; }
@@ -54,6 +62,8 @@ public:
     ConverterView converter() const { std::lock_guard l{mu_}; return conv_; }
     void setOutput(const OutputView& v) { std::lock_guard l{mu_}; output_ = v; }
     OutputView output() const { std::lock_guard l{mu_}; return output_; }
+    void setNmos(const NmosView& v) { std::lock_guard l{mu_}; nmos_ = v; }
+    NmosView nmos() const { std::lock_guard l{mu_}; return nmos_; }
     void setRoute(const Route& r) { std::lock_guard l{mu_}; route_ = r; }
     Route route() const { std::lock_guard l{mu_}; return route_; }
     // Heartbeats for /livez (steady clock).
@@ -68,6 +78,7 @@ private:
     InputView input_;
     ConverterView conv_;
     OutputView output_;
+    NmosView nmos_;
     Route route_;
     Clock::time_point convBeat_{}, writerBeat_{};
 };
