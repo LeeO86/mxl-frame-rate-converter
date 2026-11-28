@@ -6,7 +6,7 @@ inline constexpr const char* kStatusPage = R"HTML(<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Frame Rate Converter</title>
 <style>
-:root{--bg:#14161a;--panel:#1d2026;--line:#2c3038;--text:#e6e8eb;--muted:#9aa0a8;--ok:#3fb950;--warn:#d29922;--bad:#f85149;--accent:#58a6ff}
+:root{color-scheme:dark;--bg:#14161a;--panel:#1d2026;--line:#2c3038;--text:#e6e8eb;--muted:#9aa0a8;--ok:#3fb950;--warn:#d29922;--bad:#f85149;--accent:#58a6ff}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,sans-serif}
 header{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 h1{font-size:17px;margin:0;font-weight:600}.ver{color:var(--muted)}
