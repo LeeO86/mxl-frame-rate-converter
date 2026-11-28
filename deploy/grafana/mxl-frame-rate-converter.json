@@ -1,0 +1,345 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "title": "Output pictures per second",
+      "type": "timeseries",
+      "datasource": "Prometheus",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "rate(mxl_frc_output_frames_total{instance=~\"$instance\"}[1m])",
+          "legendFormat": "{{instance}} out",
+          "refId": "A"
+        },
+        {
+          "expr": "rate(mxl_frc_input_grains_total{instance=~\"$instance\"}[1m])",
+          "legendFormat": "{{instance}} in",
+          "refId": "B"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1
+    },
+    {
+      "title": "Late, repeated, fallback, missing per second",
+      "type": "timeseries",
+      "datasource": "Prometheus",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "rate(mxl_frc_output_frames_late_total{instance=~\"$instance\"}[1m])",
+          "legendFormat": "{{instance}} late",
+          "refId": "A"
+        },
+        {
+          "expr": "rate(mxl_frc_output_frames_repeated_total{instance=~\"$instance\"}[1m])",
+          "legendFormat": "{{instance}} repeated",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (instance) (rate(mxl_frc_frames_fallback_total{instance=~\"$instance\"}[1m]))",
+          "legendFormat": "{{instance}} fallback",
+          "refId": "C"
+        },
+        {
+          "expr": "rate(mxl_frc_pairs_missing_total{instance=~\"$instance\"}[1m])",
+          "legendFormat": "{{instance}} pairs missing",
+          "refId": "D"
+        },
+        {
+          "expr": "rate(mxl_frc_input_resyncs_total{instance=~\"$instance\"}[1m])",
+          "legendFormat": "{{instance}} input resyncs",
+          "refId": "E"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "id": 2
+    },
+    {
+      "title": "Convert time (p50, p95, p99)",
+      "type": "timeseries",
+      "datasource": "Prometheus",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.5, sum by (instance, le) (rate(mxl_frc_convert_seconds_bucket{instance=~\"$instance\"}[1m])))",
+          "legendFormat": "{{instance}} p50",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (instance, le) (rate(mxl_frc_convert_seconds_bucket{instance=~\"$instance\"}[1m])))",
+          "legendFormat": "{{instance}} p95",
+          "refId": "B"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (instance, le) (rate(mxl_frc_convert_seconds_bucket{instance=~\"$instance\"}[1m])))",
+          "legendFormat": "{{instance}} p99",
+          "refId": "C"
+        },
+        {
+          "expr": "max by (instance) (mxl_frc_delay_seconds{instance=~\"$instance\"}) - 0.02",
+          "legendFormat": "{{instance}} budget (delay − one frame)",
+          "refId": "D"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "id": 3
+    },
+    {
+      "title": "Interpolated and copied per second",
+      "type": "timeseries",
+      "datasource": "Prometheus",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "rate(mxl_frc_frames_interpolated_total{instance=~\"$instance\"}[1m])",
+          "legendFormat": "{{instance}} interpolated",
+          "refId": "A"
+        },
+        {
+          "expr": "rate(mxl_frc_frames_copied_total{instance=~\"$instance\"}[1m])",
+          "legendFormat": "{{instance}} copied",
+          "refId": "B"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "id": 4
+    },
+    {
+      "title": "Input state",
+      "type": "stat",
+      "datasource": "Prometheus",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "expr": "max by (instance, state) (mxl_frc_input_state{instance=~\"$instance\"}) == 1",
+          "legendFormat": "{{instance}} {{state}}",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 0,
+        "y": 16
+      },
+      "id": 5
+    },
+    {
+      "title": "Mode",
+      "type": "stat",
+      "datasource": "Prometheus",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "expr": "max by (instance, mode, reason) (mxl_frc_mode{instance=~\"$instance\"}) == 1",
+          "legendFormat": "{{instance}} {{mode}} {{reason}}",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 6,
+        "y": 16
+      },
+      "id": 6
+    },
+    {
+      "title": "NMOS",
+      "type": "stat",
+      "datasource": "Prometheus",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "expr": "max by (instance) (mxl_frc_nmos_registry_up{instance=~\"$instance\"})",
+          "legendFormat": "{{instance}} registered",
+          "refId": "A"
+        },
+        {
+          "expr": "max by (instance) (mxl_frc_nmos_activations_total{instance=~\"$instance\"})",
+          "legendFormat": "{{instance}} activations",
+          "refId": "B"
+        }
+      ],
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 12,
+        "y": 16
+      },
+      "id": 7
+    },
+    {
+      "title": "CPU (cores)",
+      "type": "timeseries",
+      "datasource": "Prometheus",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "rate(process_cpu_seconds_total{instance=~\"$instance\"}[1m])",
+          "legendFormat": "{{instance}} cores",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 18,
+        "y": 16
+      },
+      "id": 8
+    },
+    {
+      "title": "Memory (resident)",
+      "type": "timeseries",
+      "datasource": "Prometheus",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "process_resident_memory_bytes{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 18,
+        "y": 22
+      },
+      "id": 9
+    }
+  ],
+  "schemaVersion": 39,
+  "tags": [
+    "mxl",
+    "frame-rate-converter"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "instance",
+        "label": "Instance",
+        "type": "query",
+        "datasource": "Prometheus",
+        "query": "label_values(mxl_frc_info, instance)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      }
+    ]
+  },
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "timezone": "",
+  "title": "MXL Frame Rate Converter",
+  "uid": "mxl-frame-rate-converter",
+  "version": 1
+}

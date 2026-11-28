@@ -1,0 +1,112 @@
+# Single machine with an NVIDIA GPU: an nmos-cpp registry, a moving 1080p59.94 test picture, the
+# converter in a tmpfs MXL root, Prometheus and Grafana (SPECIFICATION §11).
+# Adapted from mxl-scopes docker/docker-compose.demo.yaml (MIT, same author).
+#
+#   docker compose -f docker/docker-compose.demo.yaml up
+#
+# The route service connects the converter's receiver to the test picture over IS-05. Then open
+# the status page at http://127.0.0.1:8200/ and Grafana at http://127.0.0.1:3000/. The 1080p50
+# output is an ordinary MXL flow: watch it with mxl-webrtc-monitor or a multiviewer.
+# Host networking: the ports below must be free (3210-3212, 3352-3353, 8200, 9090, 3000). The
+# registry's mDNS responder cannot be switched off: it announces itself on the local network, so
+# run the demo on a machine of its own, not next to production nodes.
+# Needs the NVIDIA container toolkit. Without a GPU the converter blends on the CPU (§4.6).
+services:
+  # The platform's registry image.
+  registry:
+    image: docker.io/gemini2350/nmos-cpp-registry:sha-53481ff@sha256:3c2fa0793ce336e4176487878758efcbd5c61414c5b90433f3758851615f1c91
+    network_mode: host
+    environment:
+      RUN_MQTT: "FALSE"
+      ADVERTISE_MQTT: "FALSE"
+    volumes:
+      - ./registry.json:/home/registry.json:ro
+
+  # Moving test pictures, 1080p59.94, from the image's lab tool.
+  feed:
+    image: ${FRC_IMAGE:-ghcr.io/leeo86/mxl-frame-rate-converter:nightly-dev}
+    network_mode: host
+    user: "1000:1000"
+    volumes:
+      - mxl:/Volumes/mxl
+    entrypoint: ["mxl-frc-labtool", "feed", "/Volumes/mxl/feed", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "--synthetic"]
+
+  frc:
+    image: ${FRC_IMAGE:-ghcr.io/leeo86/mxl-frame-rate-converter:nightly-dev}
+    network_mode: host
+    user: "1000:1000"
+    depends_on: [registry, feed]
+    volumes:
+      - mxl:/Volumes/mxl
+      - frc-config:/config
+    environment:
+      NMOS_SEED: demo-frc
+      NMOS_LABEL: Demo converter
+      NMOS_REGISTRY_ADDRESS: 127.0.0.1
+      NMOS_REGISTRY_PORT: "3210"
+      NMOS_HOST_ADDRESS: ${NMOS_HOST_ADDRESS:-} # empty: the host's first IPv4 (loopback is refused)
+      MXL_OUTPUT_DOMAIN_DIR: /Volumes/mxl/frc
+      MXL_CLEANUP_ON_EXIT: "true"
+      FRC_DELAY_MS: ${FRC_DELAY_MS:-50} # 80 on an A16-class GPU (§12)
+      SHUTDOWN_TIMEOUT_S: "10"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  # One shot: the converter's receiver to the test picture.
+  route:
+    image: python:3.12-slim
+    network_mode: host
+    depends_on: [frc]
+    restart: on-failure
+    command:
+      - python3
+      - -c
+      - |
+        import json, time, urllib.request
+        def http(method, url, body=None):
+            data = None if body is None else json.dumps(body).encode()
+            req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=5) as r:
+                text = r.read().decode()
+                return json.loads(text) if text else None
+        for _ in range(120):
+            try:
+                info = http("GET", "http://127.0.0.1:8200/api/v1/info")
+                break
+            except OSError:
+                time.sleep(1)
+        http("PATCH", f"http://127.0.0.1:3352/x-nmos/connection/v1.2/single/receivers/{info['receiver_id']}/staged",
+             {"master_enable": True, "activation": {"mode": "activate_immediate"},
+              "transport_params": [{"mxl_domain_id": "0f6e9b62-6c1e-4f7e-9a51-6d1b0a9e7f01", "mxl_flow_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"}]})
+        print("FRC In Video <- test picture", flush=True)
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    network_mode: host
+    volumes:
+      - ../deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    network_mode: host
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_SERVER_HTTP_PORT: "3000"
+    volumes:
+      - ../deploy/grafana/mxl-frame-rate-converter.json:/var/lib/grafana/dashboards/mxl-frame-rate-converter.json:ro
+      - ../deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+
+volumes:
+  # The MXL root in memory.
+  mxl:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=1g,mode=1777
+  frc-config:

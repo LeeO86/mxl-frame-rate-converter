@@ -4,7 +4,7 @@ Motion-compensated frame-rate converter for [MXL](https://github.com/dmf-mxl/mxl
 
 First target: 1080p59.94 in, 1080p50 out.
 
-Status: work in progress, no release yet. The GPU engine (M0, M1) and the MXL function without NMOS (M2) exist; NMOS comes next. See `SPECIFICATION.md` and `IMPLEMENTATION_PLAN.md`.
+Status: work in progress, no release yet. The GPU engine (M0, M1), the MXL function (M2) and its NMOS node (M3) exist; the first test release comes next. See `SPECIFICATION.md` and `IMPLEMENTATION_PLAN.md`.
 
 ## How it works, in short
 
@@ -20,16 +20,27 @@ docker run --rm --gpus all --entrypoint gpu-tests mxl-frc:dev             # GPU 
 docker run --rm --gpus all -v "$PWD/clips:/clips:ro" mxl-frc:dev /clips/clip.yuv
 ```
 
-Run the function (the input route comes from `routes.json` in the state directory until NMOS is there):
+Run the function. It is an NMOS node with one receiver (the 1080p59.94 input) and one sender (the 1080p50 output). A controller routes the input with IS-05; the route is saved in `routes.json` in the state directory and comes back after a restart.
 
 ```sh
-docker run -d --gpus '"device=0"' -p 8200:8200 \
-  -v /dev/shm/mxl:/Volumes/mxl -v "$PWD/state:/config" mxl-frc:dev
-# state/routes.json:
-# {"routes":[{"enable":true,"domain_id":"<input domain id>","flow_id":"<input flow id>","sender_id":""}]}
+docker run -d --gpus '"device=0"' --network host \
+  -e NMOS_REGISTRY_ADDRESS=<registry> -v /dev/shm/mxl:/Volumes/mxl -v "$PWD/state:/config" mxl-frc:dev
 ```
 
+`/api/v1/info` shows the receiver id. Without a controller, route it by hand:
+
+```sh
+curl -X PATCH -H 'Content-Type: application/json' \
+  http://<host>:3352/x-nmos/connection/v1.2/single/receivers/<receiver id>/staged \
+  -d '{"master_enable":true,"activation":{"mode":"activate_immediate"},
+       "transport_params":[{"mxl_domain_id":"<input domain id>","mxl_flow_id":"<input flow id>"}]}'
+```
+
+`docker/docker-compose.demo.yaml` runs everything on one machine with a GPU: a registry, a moving test picture, the converter, Prometheus and Grafana. `deploy/k8s/deployment.yaml` is an example for Kubernetes.
+
 The status page is on port 8200; `/api/v1/status`, `/metrics`, `/livez` and `/readyz` are there too. Without a GPU the function still runs, with a plain blend on the CPU, and says so on the page.
+
+The AMWA NMOS tests run in CI (`tests/nmos/amwa.sh`, with the node from the image through `tests/nmos/node-in-image.sh`).
 
 `mxl-frc-labtool` helps in the lab: `feed` writes a 1080p59.94 flow from a raw clip (looped) or a synthetic scene, `grab` saves output grains to a file.
 

@@ -1,9 +1,11 @@
 // mxl-frame-rate-converter: one MXL video flow in (1080p59.94), one out (1080p50) (SPECIFICATION §1).
-// Startup (§10): config (78) → state dir → output domain → web port (75) → route → threads.
+// Startup (§10): config (78) → state dir → output domain → threads → web port (75) → NMOS node (75) → route.
 #include "app/state.hpp"
 #include "config/store.hpp"
 #include "engine/engine.hpp"
 #include "mxlio/pipeline.hpp"
+#include "nmos/ids.hpp"
+#include "nmos/node.hpp"
 #include "ops/api.hpp"
 #include "ops/httpserver.hpp"
 #include "ops/metrics.hpp"
@@ -66,7 +68,6 @@ int main(int argc, char** argv) {
         config = store.effectiveConfig();
         frc::setLogLevel(frc::parseLogLevel(config.logLevel));
         frc::setLogFormatJson(config.logFormat != "text");
-        if (config.nmosEnable) frc::logWarn("nmos_not_built", {{"note", "NMOS comes with M3; NMOS_ENABLE is ignored in this build"}});
         frc::logInfo("start", {{"version", FRC_VERSION}, {"mxl", FRC_MXL_REVISION}, {"state_dir", config.stateDir}, {"output_domain", config.outputDomainDir}});
 
         frc::Metrics metrics;
@@ -88,6 +89,19 @@ int main(int argc, char** argv) {
             frc::logInfo("route_restored", {{"enable", route->enable ? "true" : "false"}, {"flow", route->flowId}});
         }
         frc::Pipeline pipeline(config, state, metrics);
+        // An IS-05 activation on the receiver: the converter follows it and it is saved (§5).
+        std::atomic<std::uint64_t> activations{0};
+        frc::NmosNode node(config, [&](const frc::Route& r) {
+            state.setRoute(r);
+            if (!frc::saveRoute(config.stateDir, r)) frc::logError("routes_save_failed", {{"path", config.stateDir}});
+            metrics.inc("nmos_activations_total", {});
+            ++activations;
+        });
+        frc::NmosView nmosView;
+        nmosView.enabled = config.nmosEnable;
+        nmosView.nodeId = frc::makeNmosIds(config.nmosSeed).node;
+        if (!config.nmosRegistryAddress.empty()) nmosView.registry = config.nmosRegistryAddress + ":" + std::to_string(config.nmosRegistryPort);
+        state.setNmos(nmosView);
         frc::Api api(store, state, metrics, frc::BuildInfo{FRC_VERSION, FRC_MXL_REVISION, frc::Engine::cudaVersions()});
         std::string shownMode = config.mode;
         api.onConfigApplied([&](const frc::Config& c) {
@@ -102,6 +116,9 @@ int main(int argc, char** argv) {
         try {
             pipeline.start();
             if (config.webEnable) http.start(config.webPort, [&](const frc::HttpRequest& r) { return api.handle(r); });
+            node.setOutputFlow(pipeline.outputFlowId(), pipeline.domainId());
+            node.start();
+            node.restoreRoute(state.route());
         } catch (const frc::ConfigError& e) {
             frc::logError("startup", {{"error", e.what()}});
             return 78;
@@ -113,7 +130,16 @@ int main(int argc, char** argv) {
         std::signal(SIGTERM, onSignal);
         std::signal(SIGPIPE, SIG_IGN);
         frc::logInfo("ready", {{"web", config.webEnable ? std::to_string(config.webPort) : "off"}});
-        while (!gStop) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        for (int tick = 0; !gStop; ++tick) {
+            if (tick % 10 == 0) {
+                // A Query API lookup, once a second (readiness, §8).
+                nmosView.registered = node.registered();
+                nmosView.activations = activations;
+                state.setNmos(nmosView);
+                metrics.set("nmos_registry_up", {}, nmosView.registered && !nmosView.registry.empty() ? 1 : 0);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
 
         frc::logInfo("shutdown", {});
         std::atomic<bool> finished{false};
@@ -121,6 +147,7 @@ int main(int argc, char** argv) {
             for (int i = 0; i < config.shutdownTimeoutS * 10 && !finished; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
             if (!finished) _exit(143);
         });
+        node.stop();   // deregisters first (§10)
         http.stop();
         pipeline.stop();
         if (config.cleanupOnExit) pipeline.removeOwnDomain();
