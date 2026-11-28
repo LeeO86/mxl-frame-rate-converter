@@ -42,6 +42,8 @@ TEST_CASE("config: NMOS settings") {
     const auto c = frc::loadConfig({{"NMOS_HOST_ADDRESS", "10.1.2.3"}, {"NMOS_REGISTRY_ADDRESS", "10.1.2.9"},
                                     {"NMOS_TAGS", "{\"urn:x-nmos:tag:example/v1.0\":[\"a\",\"b\"]}"}}, {});
     CHECK(c.nmosQueryAddress == "10.1.2.9");   // defaults to the registry
+    CHECK(c.nmosQueryPort == 3211);             // registration port + 1
+    CHECK(frc::loadConfig({{"NMOS_HOST_ADDRESS", "10.1.2.3"}, {"NMOS_REGISTRY_PORT", "8010"}}, {}).nmosQueryPort == 8011);
     CHECK(c.nmosTags.at("urn:x-nmos:tag:example/v1.0") == std::vector<std::string>{"a", "b"});
     CHECK_THROWS_AS(frc::loadConfig({{"NMOS_HOST_ADDRESS", "127.0.0.1"}}, {}), frc::ConfigError);
     CHECK_NOTHROW(frc::loadConfig({{"NMOS_HOST_ADDRESS", "127.0.0.1"}, {"NMOS_ENABLE", "false"}}, {}));

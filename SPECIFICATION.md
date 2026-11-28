@@ -207,7 +207,7 @@ Precedence: environment > `FRC_CONFIG_FILE` (flat JSON) > defaults. Invalid conf
 
 ### 7.2 Platform settings
 
-The sibling set, with these defaults: `MXL_DOMAIN_SCAN_PATH` `/Volumes/mxl`, `MXL_OUTPUT_DOMAIN_DIR` `/Volumes/mxl/frc-<seed-short>`, `MXL_OUTPUT_DOMAIN_ID`, `MXL_HISTORY_DURATION_NS`, `MXL_CLEANUP_ON_EXIT`, `NMOS_ENABLE`, `NMOS_REGISTRY_ADDRESS`/`_PORT`, `NMOS_QUERY_ADDRESS`/`_PORT`, `NMOS_DNS_SD`, `NMOS_PORT` 3352, `NMOS_SEED` `<HOST_ID>-frc`, `NMOS_LABEL`, `NMOS_HOST_ADDRESS`, `NMOS_TAGS`, `WEB_ENABLE`, `WEB_PORT` 8200, `LOG_LEVEL`, `LOG_FORMAT`, `SHUTDOWN_TIMEOUT_S`. Same meaning as in mxl-scopes §8.2.
+The sibling set, with these defaults: `MXL_DOMAIN_SCAN_PATH` `/Volumes/mxl`, `MXL_OUTPUT_DOMAIN_DIR` `/Volumes/mxl/frc-<seed-short>`, `MXL_OUTPUT_DOMAIN_ID`, `MXL_HISTORY_DURATION_NS`, `MXL_CLEANUP_ON_EXIT`, `NMOS_ENABLE`, `NMOS_REGISTRY_ADDRESS`/`_PORT`, `NMOS_QUERY_ADDRESS`/`_PORT` (default: the registry address and the registration port + 1), `NMOS_DNS_SD`, `NMOS_PORT` 3352, `NMOS_SEED` `<HOST_ID>-frc`, `NMOS_LABEL`, `NMOS_HOST_ADDRESS`, `NMOS_TAGS`, `WEB_ENABLE`, `WEB_PORT` 8200, `LOG_LEVEL`, `LOG_FORMAT`, `SHUTDOWN_TIMEOUT_S`. Same meaning as in mxl-scopes §8.2.
 
 ---
 

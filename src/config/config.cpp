@@ -35,7 +35,7 @@ const std::vector<SettingDef> kSchema = {
     {"NMOS_REGISTRY_ADDRESS", "", Apply::Restart},
     {"NMOS_REGISTRY_PORT", "3210", Apply::Restart},
     {"NMOS_QUERY_ADDRESS", "", Apply::Restart},
-    {"NMOS_QUERY_PORT", "3211", Apply::Restart},
+    {"NMOS_QUERY_PORT", "", Apply::Restart},
     {"NMOS_DNS_SD", "false", Apply::Restart},
     {"NMOS_PORT", "3352", Apply::Restart},
     {"NMOS_SEED", "", Apply::Restart},
@@ -154,10 +154,11 @@ Config loadConfig(const std::map<std::string, std::string>& env, const std::map<
     c.cleanupOnExit = toBool("MXL_CLEANUP_ON_EXIT", get("MXL_CLEANUP_ON_EXIT"));
     c.nmosEnable = toBool("NMOS_ENABLE", get("NMOS_ENABLE"));
     c.nmosRegistryAddress = get("NMOS_REGISTRY_ADDRESS");
-    c.nmosRegistryPort = (int)toInt("NMOS_REGISTRY_PORT", get("NMOS_REGISTRY_PORT"), 1, 65535);
+    c.nmosRegistryPort = (int)toInt("NMOS_REGISTRY_PORT", get("NMOS_REGISTRY_PORT"), 1, 65534);
     c.nmosQueryAddress = get("NMOS_QUERY_ADDRESS");
     if (c.nmosQueryAddress.empty()) c.nmosQueryAddress = c.nmosRegistryAddress;
-    c.nmosQueryPort = (int)toInt("NMOS_QUERY_PORT", get("NMOS_QUERY_PORT"), 1, 65535);
+    // Empty: the registration port + 1, as the sibling functions and the usual nmos-cpp registry.
+    c.nmosQueryPort = get("NMOS_QUERY_PORT").empty() ? c.nmosRegistryPort + 1 : (int)toInt("NMOS_QUERY_PORT", get("NMOS_QUERY_PORT"), 1, 65535);
     c.nmosDnsSd = toBool("NMOS_DNS_SD", get("NMOS_DNS_SD"));
     c.nmosPort = (int)toInt("NMOS_PORT", get("NMOS_PORT"), 1, 65534);
     c.nmosSeed = get("NMOS_SEED");
