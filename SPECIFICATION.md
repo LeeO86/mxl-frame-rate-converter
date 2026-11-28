@@ -1,0 +1,270 @@
+# mxl-frame-rate-converter — Specification
+
+Status: Draft v0.2 (the engine exists, M0; the MXL function does not yet)
+Repository: `LeeO86/mxl-frame-rate-converter` (private until the first test release)
+Aligns with: the media function guideline G1–G14 and the platform conventions as written out in `LeeO86/mxl-audio-mixer` SPECIFICATION Appendices A and B, and the siblings `LeeO86/mxl-scopes` (spec structure, CUDA notes), `mxl-color-corrector` (one input, one output, same raster), `mxl-multiviewer` (TAI-paced writer, flow re-open).
+
+The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119. Names that need a check before implementation are marked `TODO_`.
+
+---
+
+## 1. Purpose and scope
+
+`mxl-frame-rate-converter` reads one MXL video flow at one frame rate and writes one MXL video flow at another frame rate. It builds the missing in-between pictures with motion compensation on an NVIDIA GPU, so moving pictures do not show the double images of a plain blend.
+
+First target, normative for 1.0: **1080p59.94 in, 1080p50 out**, `video/v210`.
+
+Design principles:
+
+1. **One input, one output per instance.** Same rule as the siblings.
+2. **Time comes from TAI.** Input and output flows both carry TAI grain times. The output picture for time `t` is built from the input pictures around `t`. There is no clock recovery and no drift.
+3. **No audio handling.** MXL audio has no frame rate. Audio flows stay as they are; the converter touches only video.
+4. **GPU for the motion path.** Motion estimation and interpolation run in CUDA. Without a GPU the function still runs, with a blend fallback (§4.6), and says so.
+5. **Own code.** Everything in this repository is written here and is MIT. No code from other frame-rate converters is copied.
+6. **Platform conventions.** NMOS IS-04/IS-05 with BCP-007-03, env > file > defaults, REST on `WEB_PORT`, `/livez`, `/readyz`, `/metrics`, exit codes 0/75/78/143, GHCR image with the MXL revision label.
+
+### 1.1 Stages
+
+| Stage | Release | Content |
+| --- | --- | --- |
+| 1 | 1.0 (normative) | 1080p59.94 → 1080p50, v210, progressive. Motion path on CUDA, blend fallback. NMOS, REST, metrics, status page |
+| 2 | 1.x (informative) | Other progressive pairs with the same raster (50 → 59.94, 25 → 29.97, 23.98 → 25). `video/v210a` (key converted with the same vectors) |
+| 3 | later (informative) | Interlaced input or output; UHD; quality modes (more candidates, larger search) |
+
+Out of scope: audio, scaling, colour conversion, compressed flows, ST 2110 I/O.
+
+---
+
+## 2. Architecture
+
+```
+ NMOS controller
+        │ IS-05 PATCH (mxl_domain_id, mxl_flow_id) on the one receiver
+┌───────▼────────────────────────────────────────────────────────────┐
+│ mxl-frame-rate-converter (C++20 + CUDA), one process, one node     │
+│                                                                    │
+│  input reader thread                                               │
+│    mxlFlowReader → every input grain → upload to a GPU ring of     │
+│    the last 6 pictures (v210 → planar Y, Cb, Cr on the device)     │
+│        │                                                           │
+│  converter thread (one CUDA stream)                                │
+│    for each output time t: pick A, B around t − delay,             │
+│    estimate motion A↔B (once per pair), interpolate at α, pack     │
+│    v210, download into the output grain                            │
+│        │                                                           │
+│  output writer (TAI paced, 50 Hz)                                  │
+│    mxlFlowWriter: commits grain N at its time                      │
+│                                                                    │
+│  nmos-cpp node · REST and status page · /metrics                   │
+└────────────────────────────────────────────────────────────────────┘
+        │ one video/v210 flow at the output rate
+        ▼
+ any MXL reader
+```
+
+### 2.1 Timing
+
+- Input picture `k` has the time `tin(k) = k × 1001 / 60000` s (TAI, MXL grain index). Output picture `n` has `tout(n) = n / 50` s.
+- The output picture `n` shows the scene at the time `s = tout(n) − D`, where `D` is the fixed conversion delay (`FRC_DELAY_MS`, §7). The converter takes the input pictures `A = floor(s / Tin)` and `B = A + 1`, and the phase `α = (s − tin(A)) / Tin`, 0 ≤ α < 1.
+- `B` must be in the ring, so `D` MUST be at least one input frame (16.7 ms) plus the processing time. Default `D = 50 ms` (3 input frames), which leaves room for a slow picture. 1.0 uses only `A` and `B`; the neighbours `P = A − 1` and `N = B + 1` are kept in the ring for the later occlusion handling (§4.5).
+- 59.94 → 50 gives five output pictures for every six input pictures (exactly: 50 × 1001 / 60000). So each input pair is used at most once, and about one pair in six is not used. The motion search runs only for the pairs that are used.
+- When `α` is within `FRC_SNAP` (default 0.02) of 0 or 1, the output is a copy of the nearest input picture (no interpolation).
+- Grain time of the output (open question 1): the output grain `n` is committed at `tout(n)` and carries the index `n`, its content shows the scene at `tout(n) − D`. Video is then `D` late against audio of the same time. The delay is reported in `/api/v1/status` and as a metric, so the platform can delay audio by the same amount.
+
+### 2.2 Input reader
+
+- Follows the routed flow like mxl-multiviewer §5.3: `waiting`, `no_signal`, resync, flow re-creation.
+- Every complete input grain is uploaded to the device ring (6 slots, about 4 MB each as planar 16-bit). The reader never waits for the converter: a full ring overwrites the oldest slot.
+- A missing input picture (a gap) means the pair cannot be built; the output repeats the nearest available picture and counts `pairs_missing_total`.
+
+### 2.3 Converter
+
+- One CUDA stream, one thread. Per output picture: motion search for the pair (if not done yet), interpolation, v210 pack, download to pinned host memory.
+- Budget: one output frame (20 ms) on average. The delay `D` gives slack for single slow frames. When the converter falls behind the writer, it drops to blend for that picture (§4.6) and counts `frames_fallback_total{reason="late"}`.
+
+### 2.4 Output writer
+
+- TAI paced like the multiviewer composer: for each output index `n`, wait until `tout(n)`, write the newest converted picture for `n` into the grain, commit with `validSlices = totalSlices`.
+- If the picture for `n` is not ready, the writer repeats the last picture and counts `output_frames_repeated_total`.
+
+---
+
+## 3. Technology and build
+
+- C++20 and CUDA 12, CMake ≥ 3.24. The CUDA code is built for sm_75 to sm_89 (Turing to Ada) plus PTX.
+- MXL: the platform pin (`dmf-mxl/mxl` `release/v1.1` at `218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7`), `-DMXL_ENABLE_FABRICS_OFI=OFF`.
+- nmos-cpp: the siblings' commit (`fe303849527394b03bdedc8f161f377fe458bb62`).
+- cuFFT (phase correlation). No other GPU library.
+- Base image `nvidia/cuda:12.6.3-runtime-ubuntu24.04` (`TODO_` check the size; base plus cuFFT). Runs as uid/gid 1000.
+- `frc-core`: the engine (CUDA) and the timing logic (plain C++). It links neither libmxl nor nmos-cpp, so the tests and `mxl-frc-eval` build without them.
+
+---
+
+## 4. The algorithm
+
+All steps work on the luma of the two pictures `A` and `B`. Vectors are per 8×8 block, in pixels, as half-way vectors: a point `x` in the output picture at phase `α` comes from `x − α·v` in `A` and `x + (1 − α)·v` in `B`.
+
+### 4.1 Pyramid and block search
+
+- Luma pyramid of 5 levels (2× box down-scaling).
+- Coarse level: full search ±8 px for each 8×8 block (sum of absolute differences). Each finer level: the vector of the coarser level ×2, then ±1 px.
+- Result: one search vector per block.
+
+### 4.2 Phase correlation
+
+- Tiles of 64×64 px, stride 32, Hann window, cuFFT R2C / C2R.
+- Normalised cross-power spectrum, inverse transform, the 3 highest peaks per tile (3×3 suppression), sub-pixel position by a parabola fit.
+- Phase correlation finds the main motions of a region even when they are large or the texture repeats.
+
+### 4.3 Candidate choice per block
+
+- Candidates per block: the search vector, the vectors of the 8 neighbours, the phase-correlation peaks of the tiles that cover the block, the zero vector, and *projected* vectors (the forward vector at `block centre − α·v`, from the previous pair).
+- Candidates closer than 0.3 px to one already in the list are dropped (on average about 8 are left).
+- Cost of a candidate: the two-sided error `|A(x − α·v) − B(x + (1 − α)·v)|` over a 12×12 window around the block, bilinear sampling, plus a small penalty for long vectors (0.02 per pixel of length). A smoothness term against the neighbours is an M1 item. The zero vector gets a bonus (`FRC_ZERO_BONUS`), so still areas stay still.
+- The best candidate is refined at ½ and ¼ px.
+- One CUDA warp (32 lanes) per block; a warp shuffle sums the window.
+
+### 4.4 Vector clean-up
+
+- 3×3 vector median.
+- At the picture border, vectors that point outside are clamped (`TODO_` measured fix for the edge glitch seen in the prototype).
+
+### 4.5 Interpolation
+
+- Each pixel gets a vector by bilinear blend of the four nearest block vectors.
+- The pixel is the mean of `A(x − α·v)` and `B(x + (1 − α)·v)`, weighted `(1 − α)` and `α`, sampled with a Keys cubic (A = −0.75) on Y, Cb and Cr (chroma at half the horizontal resolution, vector halved).
+- Occlusion (areas seen in only one picture) is not handled in 1.0's first cut: one-sided picks hurt more than they helped in the prototype. A later version handles it only at vector edges with soft weights (IMPLEMENTATION_PLAN.md).
+
+### 4.6 Modes and fallback
+
+`FRC_MODE`:
+- `motion` (default): §4.1–4.5 on the GPU.
+- `blend`: `(1 − α)·A + α·B`, on the GPU or the CPU.
+- `nearest`: the input picture nearest to `s`, no new pictures (drops one in six).
+
+Without a usable GPU, `motion` falls back to `blend` on the CPU, logs it once, sets `/api/v1/status` `mode_effective` and the metric `mode{mode="blend",reason="no_gpu"}`.
+
+### 4.7 Quality measurement
+
+The repository carries `mxl-frc-eval`: it reads a raw 4:2:2 10-bit file, drops every second picture, rebuilds it at α = 0.5 from its neighbours, and prints PSNR (luma) against the real picture, for `motion` and `blend`. This doubles the motion of the real case, so it is a hard test. Numbers of the M0 engine on public 60p test clips (18 tests each, one A16 GPU):
+
+| Clip | Blend dB | Motion dB | ms per picture |
+| --- | --- | --- | --- |
+| Aerial | 49.7 | 49.7 | 11.6 |
+| Boat | 27.1 | 43.1 | 13.3 |
+| Crosswalk | 29.0 | 39.7 | 14.7 |
+| DrivingPOV | 36.2 | 42.5 | 13.9 |
+| FoodMarket | 27.7 | 37.5 | 15.0 |
+| RollerCoaster | 34.1 | 41.1 | 13.2 |
+| TunnelFlag | 15.5 | 22.5 | 15.4 |
+
+The test clips are not in this repository (their licence does not allow it). The CI uses synthetic moving pictures (§13).
+
+---
+
+## 5. Inputs
+
+- One video receiver (BCP-004-01 caps): `video/v210`, progressive, 1920×1080, grain rate 60000/1001.
+- IS-05 as mxl-multiviewer §4.2: an activation with UUIDs is accepted even if the flow is not there yet (`waiting`, backoff 250 ms → 5 s); `master_enable: false` stops the reader (`not_routed`); the route is saved in `<FRC_STATE_DIR>/routes.json` and restored at start.
+- Another format or rate → `format_mismatch`, the output shows black and counts it.
+
+## 6. Output
+
+- One `video/v210` flow, 1920×1080, rate `FRC_OUTPUT_RATE` (`50/1` in 1.0), in this process's own output domain.
+- History: `MXL_HISTORY_DURATION_NS` (default 200 ms) for a new domain only.
+
+### 6.1 NMOS resources and labels
+
+| Resource | Label | Group hint |
+| --- | --- | --- |
+| Node | `NMOS_LABEL`, else `HOST_ID` | — |
+| Device | `NMOS_LABEL` + ` frame rate converter`, else `MXL Frame Rate Converter` | — |
+| Video receiver | `FRC In Video` | `FRC In:Video` |
+| Video source, flow, sender | `FRC Out Video` | `FRC Out:Video` |
+
+- UUIDv5 ids from `NMOS_SEED` with the names `mxl-frc/<seed>/node`, `/device`, `/domain`, `/in/video`, `/out/video/source`, `/out/video/sender`, `/out/video/flow/<w>x<h>p<rate>`.
+- No custom tags in 1.0 (a delay tag would need the maintainer's OK first).
+
+---
+
+## 7. Configuration
+
+Precedence: environment > `FRC_CONFIG_FILE` (flat JSON) > defaults. Invalid configuration exits 78.
+
+### 7.1 Function settings
+
+| Key | Default | Apply | Meaning |
+| --- | --- | --- | --- |
+| `FRC_MODE` | `motion` | live | `motion`, `blend`, `nearest` (§4.6) |
+| `FRC_OUTPUT_RATE` | `50` | flow | `50` only in 1.0 |
+| `FRC_DELAY_MS` | 50 | restart | conversion delay `D` (§2.1), 40–200 |
+| `FRC_SNAP` | 0.02 | live | copy instead of interpolate near α = 0 or 1 |
+| `FRC_ZERO_BONUS` | 1.5 | live | cost bonus of the zero vector |
+| `FRC_GPU` | 0 | restart | CUDA device index |
+| `FRC_HOLD_MS` | 1000 | live | `no_signal` after this long without a new grain |
+| `FRC_STATE_DIR` | `/config` | restart | `config.json`, `routes.json` |
+| `FRC_CONFIG_FILE` | empty | restart | flat JSON; empty uses `<FRC_STATE_DIR>/config.json` |
+
+### 7.2 Platform settings
+
+The sibling set, with these defaults: `MXL_DOMAIN_SCAN_PATH` `/Volumes/mxl`, `MXL_OUTPUT_DOMAIN_DIR` `/Volumes/mxl/frc-<seed-short>`, `MXL_OUTPUT_DOMAIN_ID`, `MXL_HISTORY_DURATION_NS`, `MXL_CLEANUP_ON_EXIT`, `NMOS_ENABLE`, `NMOS_REGISTRY_ADDRESS`/`_PORT`, `NMOS_QUERY_ADDRESS`/`_PORT`, `NMOS_DNS_SD`, `NMOS_PORT` 3352, `NMOS_SEED` `<HOST_ID>-frc`, `NMOS_LABEL`, `NMOS_HOST_ADDRESS`, `NMOS_TAGS`, `WEB_ENABLE`, `WEB_PORT` 8200, `LOG_LEVEL`, `LOG_FORMAT`, `SHUTDOWN_TIMEOUT_S`. Same meaning as in mxl-scopes §8.2.
+
+---
+
+## 8. REST and status page
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/v1/info` | version, MXL revision, GPU name and driver, CUDA version |
+| GET | `/api/v1/status` (also `/statusz`) | input, output, converter (mode, effective mode, delay, ms per picture), NMOS |
+| GET/PUT | `/api/v1/config` | flat key update; `restart_required` |
+| GET | `/api/v1/config/export`, POST `/api/v1/config/import`, GET `/api/v1/config/env` | as the siblings |
+
+A small status page on `/` (the family look; state, mode, timings, settings). No preview and no widgets in 1.0: the output is an ordinary flow for mxl-webrtc-monitor or the multiviewer.
+
+Probes: `/livez` 200 while the converter and writer heartbeats are younger than 5 s. `/readyz` 200 when the writer runs, the output flow exists and (with a registry) the node is registered.
+
+## 9. Metrics
+
+Prefix `mxl_frc_`: `info{version,mxl_revision,gpu}`, `mode{mode,reason}`, `input_state{state}`, `input_grains_total`, `input_resyncs_total`, `pairs_estimated_total`, `pairs_missing_total`, `frames_interpolated_total`, `frames_copied_total`, `frames_fallback_total{reason}`, `convert_seconds` (histogram; buckets 2, 4, 8, 12, 16, 20, 30, 50 ms), `delay_seconds` (gauge), `output_frames_total`, `output_frames_late_total`, `output_frames_repeated_total`, `nmos_registry_up`, `nmos_activations_total`.
+
+## 10. Process lifecycle
+
+As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback logged) → output domain → bind ports (75) → restore route → threads → register. SIGTERM: stop, deregister, release MXL, exit 143.
+
+## 11. Deployment
+
+- Image `ghcr.io/leeo86/mxl-frame-rate-converter`. **Private until the first test release** (the maintainer, 2026-11-27); the platform pulls it with a read-only credential through its registry mirror. Tags on `vX.Y.Z`: `X.Y.Z`, `X.Y`, `X`; `main`: `nightly-dev`, `git-<sha7>`. Labels as the siblings, plus `io.dmf.mxl.revision`.
+- `NVIDIA_DRIVER_CAPABILITIES=compute,utility`.
+- `deploy/k8s/deployment.yaml`: one GPU (`nvidia.com/gpu: 1`), pod network, uid 1000, MXL `hostPath`, `/config`, probes.
+- GPU sharing: the platform's GPU slots are time-sliced. A real-time converter at 12–16 ms per picture on an A16 GPU needs most of a 20 ms frame, so it SHOULD get a GPU of its own or an MPS share with a guaranteed part (open question 3). On an A4000-class GPU the estimate is about 4 ms per picture.
+
+## 12. Performance targets
+
+| Case | Target |
+| --- | --- |
+| 1080p59.94 → 50, motion, A4000-class GPU | convert p99 < 8 ms; 0 late output grains in 1 h |
+| Same, one A16 GPU (lab) | convert p99 < 18 ms |
+| CPU of the process | < 0.5 core (upload, download, writer) |
+| Memory | < 1 GB host RSS, < 512 MB GPU memory |
+
+## 13. Testing
+
+- **Unit (no GPU, no libmxl):** timing (α and pair choice for 59.94 → 50 over a long stretch: every output time once, five out per six in, no drift after 24 h of indexes), v210 pack and unpack, config.
+- **GPU (skips with exit 77 without a GPU):** synthetic moving textures (pan, two objects crossing, still areas): motion beats blend by a set margin (`TODO_` value from the M0 numbers), a still picture stays bit-exact, α = 0 gives `A`.
+- **Lab:** `mxl-frc-eval` on the test clips (§4.7) after every change to the engine, plus a visual check of crops (thin lines, picture border, crossing objects). 1 h run on the lab host with mxl-test-player as the source.
+
+## 14. Open questions
+
+1. **Output grain time.** Commit at `tout(n)` with content of `tout(n) − D` (simple; video `D` late against audio; the platform delays audio) or write the content of `s` into the grain of `s` (lip sync kept by time, but readers that read "now" see the grain `D` late). *Recommendation:* the first, and report `D`.
+2. **Ports.** 8200/3352 (3353 reserved), the next free step after the audio mixer (8190/3342); free in the platform's port table (checked 2026-11-27).
+3. **GPU sharing.** Own GPU or MPS on the platform (§11).
+4. **Patent check** of the method before the public release.
+
+## 15. References
+
+- MXL — https://github.com/dmf-mxl/mxl (pin `218ddaa`)
+- AMWA IS-04 v1.3, IS-05 v1.2, BCP-007-03, BCP-004-01
+- R. Keys, "Cubic convolution interpolation for digital image processing", 1981
+- C. Kuglin, D. Hines, "The phase correlation image alignment method", 1975
+- G. de Haan et al., "True-motion estimation with 3-D recursive search block matching", 1993 (candidate idea)

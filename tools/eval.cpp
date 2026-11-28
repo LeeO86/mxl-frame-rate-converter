@@ -1,0 +1,127 @@
+// mxl-frc-eval: quality and speed of the engine (SPECIFICATION §4.7).
+// Drops every second picture of a 59.94p (or 60p) clip, rebuilds it at alpha 0.5 from its two
+// neighbours and compares it with the real one. The motion is twice the real 59.94 → 50 case.
+//
+//   mxl-frc-eval [options] clip.yuv     raw yuv422p10le
+//   mxl-frc-eval [options] --synthetic  built-in moving scene
+#include "engine/engine.hpp"
+#include "synthetic.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct Pic {
+    std::vector<uint16_t> y, cb, cr;
+};
+
+void usage() {
+    std::puts("usage: mxl-frc-eval [--frames N] [--width W] [--height H] [--zero-bonus F] [--device D]\n"
+              "                    [--dump T DIR] [--verbose] (clip.yuv | --synthetic)\n"
+              "  clip.yuv: raw yuv422p10le (ffmpeg -pix_fmt yuv422p10le -f rawvideo)\n"
+              "  --dump T DIR: write the original, blend and motion pictures of test T as raw files");
+}
+
+bool readPic(FILE* f, long index, int w, int h, Pic& p) {
+    const size_t ny = (size_t)w * h, nc = ny / 2;
+    p.y.resize(ny); p.cb.resize(nc); p.cr.resize(nc);
+    if (std::fseek(f, (long)(index * (ny + 2 * nc) * 2), SEEK_SET) != 0) return false;
+    return std::fread(p.y.data(), 2, ny, f) == ny && std::fread(p.cb.data(), 2, nc, f) == nc &&
+           std::fread(p.cr.data(), 2, nc, f) == nc;
+}
+
+void writePic(const std::string& path, const Pic& p) {
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) throw std::runtime_error("cannot write " + path);
+    std::fwrite(p.y.data(), 2, p.y.size(), f);
+    std::fwrite(p.cb.data(), 2, p.cb.size(), f);
+    std::fwrite(p.cr.data(), 2, p.cr.size(), f);
+    std::fclose(f);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    int frames = 41, w = 1920, h = 1080, device = 0, dumpT = -1;
+    float zeroBonus = 1.5f;
+    bool synthetic = false, verbose = false;
+    std::string clip, dumpDir;
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        auto next = [&]() -> const char* {
+            if (i + 1 >= argc) { usage(); std::exit(2); }
+            return argv[++i];
+        };
+        if (a == "--frames") frames = std::atoi(next());
+        else if (a == "--width") w = std::atoi(next());
+        else if (a == "--height") h = std::atoi(next());
+        else if (a == "--zero-bonus") zeroBonus = (float)std::atof(next());
+        else if (a == "--device") device = std::atoi(next());
+        else if (a == "--dump") { dumpT = std::atoi(next()); dumpDir = next(); }
+        else if (a == "--synthetic") synthetic = true;
+        else if (a == "--verbose") verbose = true;
+        else if (a == "-h" || a == "--help") { usage(); return 0; }
+        else if (!a.empty() && a[0] != '-') clip = a;
+        else { usage(); return 2; }
+    }
+    if (!synthetic && clip.empty()) { usage(); return 2; }
+    FILE* f = nullptr;
+    if (!synthetic && !(f = std::fopen(clip.c_str(), "rb"))) { std::fprintf(stderr, "cannot open %s\n", clip.c_str()); return 1; }
+
+    try {
+        frc::EngineConfig cfg;
+        cfg.width = w; cfg.height = h; cfg.slots = 2; cfg.device = device; cfg.zeroBonus = zeroBonus;
+        frc::Engine engine(cfg);
+        auto load = [&](int index, Pic& p) {
+            if (synthetic) { frc::synth::render(index, w, h, 9.7, p.y, p.cb, p.cr); return true; }
+            return readPic(f, index, w, h, p);
+        };
+
+        Pic a, b, gt, out, blend;
+        out.y.resize((size_t)w * h); out.cb.resize((size_t)w * h / 2); out.cr.resize((size_t)w * h / 2);
+        blend = out;
+        double sumBlend = 0, sumMotion = 0, worstBlend = 99, worstMotion = 99, sumMs = 0, worstMs = 0;
+        frc::StageTimes stages;
+        int tests = 0;
+        for (int t = 2; t + 4 < frames; t += 2) {
+            if (!load(t, a) || !load(t + 2, b) || !load(t + 1, gt)) break;
+            engine.uploadPlanar(0, a.y.data(), a.cb.data(), a.cr.data());
+            engine.uploadPlanar(1, b.y.data(), b.cb.data(), b.cr.data());
+            engine.convert(0, 1, 0.5f, frc::Mode::Blend);
+            engine.downloadPlanar(blend.y.data(), blend.cb.data(), blend.cr.data());
+            engine.convert(0, 1, 0.5f, frc::Mode::Motion);
+            engine.downloadPlanar(out.y.data(), out.cb.data(), out.cr.data());
+            frc::StageTimes st = engine.lastTimes();
+            stages.search += st.search; stages.phase += st.phase; stages.assign += st.assign; stages.interp += st.interp;
+            double pb = frc::synth::psnr(blend.y, gt.y, w, h), pm = frc::synth::psnr(out.y, gt.y, w, h);
+            sumBlend += pb; sumMotion += pm; sumMs += st.total();
+            worstBlend = std::min(worstBlend, pb); worstMotion = std::min(worstMotion, pm);
+            worstMs = std::max(worstMs, (double)st.total());
+            if (verbose) std::printf("  t=%3d blend %6.2f motion %6.2f  %.2f ms\n", t, pb, pm, st.total());
+            if (t == dumpT) {
+                std::string base = dumpDir + "/dump_" + std::to_string(t);
+                writePic(base + "_gt.yuv", gt);
+                writePic(base + "_blend.yuv", blend);
+                writePic(base + "_motion.yuv", out);
+            }
+            ++tests;
+        }
+        if (tests == 0) { std::fprintf(stderr, "not enough pictures\n"); return 1; }
+        std::string name = synthetic ? "synthetic" : clip.substr(clip.find_last_of('/') + 1);
+        std::printf("%-28s tests %2d  PSNR blend %5.2f motion %5.2f  (worst: blend %5.2f motion %5.2f)  "
+                    "ms %.2f (search %.2f phase %.2f assign %.2f interp %.2f, worst %.2f)\n",
+                    name.c_str(), tests, sumBlend / tests, sumMotion / tests, worstBlend, worstMotion, sumMs / tests,
+                    stages.search / tests, stages.phase / tests, stages.assign / tests, stages.interp / tests, worstMs);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "error: %s\n", e.what());
+        return 1;
+    }
+    if (f) std::fclose(f);
+    return 0;
+}
