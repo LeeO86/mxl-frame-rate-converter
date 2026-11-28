@@ -16,6 +16,11 @@ struct EngineConfig {
     int slots = 6;            // input pictures kept on the GPU
     int device = 0;           // CUDA device index
     float zeroBonus = 1.5f;   // cost bonus of the zero vector, per pixel in 10-bit codes (§4.3)
+    int propagate = 2;        // propagation passes with smoothness (§4.4)
+    float smooth = 5.f;       // smoothness weight, per pixel and px of distance to a neighbour
+    float smoothCap = 8.f;    // px: a larger distance to a neighbour costs the same
+    float cons = 0.15f;       // weight of the consistency with the forward field, per pixel and px
+    float consCap = 64.f;     // px: a larger distance costs the same
 };
 
 // GPU time of the last convert(), in ms.

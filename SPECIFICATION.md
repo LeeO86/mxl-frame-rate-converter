@@ -1,6 +1,6 @@
 # mxl-frame-rate-converter — Specification
 
-Status: Draft v0.2 (the engine exists, M0; the MXL function does not yet)
+Status: Draft v0.3 (the engine exists, M0 and M1; the MXL function does not yet)
 Repository: `LeeO86/mxl-frame-rate-converter` (private until the first test release)
 Aligns with: the media function guideline G1–G14 and the platform conventions as written out in `LeeO86/mxl-audio-mixer` SPECIFICATION Appendices A and B, and the siblings `LeeO86/mxl-scopes` (spec structure, CUDA notes), `mxl-color-corrector` (one input, one output, same raster), `mxl-multiviewer` (TAI-paced writer, flow re-open).
 
@@ -66,7 +66,7 @@ Out of scope: audio, scaling, colour conversion, compressed flows, ST 2110 I/O.
 
 - Input picture `k` has the time `tin(k) = k × 1001 / 60000` s (TAI, MXL grain index). Output picture `n` has `tout(n) = n / 50` s.
 - The output picture `n` shows the scene at the time `s = tout(n) − D`, where `D` is the fixed conversion delay (`FRC_DELAY_MS`, §7). The converter takes the input pictures `A = floor(s / Tin)` and `B = A + 1`, and the phase `α = (s − tin(A)) / Tin`, 0 ≤ α < 1.
-- `B` must be in the ring, so `D` MUST be at least one input frame (16.7 ms) plus the processing time. Default `D = 50 ms` (3 input frames), which leaves room for a slow picture. 1.0 uses only `A` and `B`; the neighbours `P = A − 1` and `N = B + 1` are kept in the ring for the later occlusion handling (§4.5).
+- `B` must be in the ring, so `D` MUST be at least one input frame (16.7 ms) plus the processing time. Default `D = 50 ms` (3 input frames), which leaves room for a slow picture. 1.0 uses only `A` and `B`; the neighbours `P = A − 1` and `N = B + 1` are kept in the ring in case a later version handles occlusion (§4.5).
 - 59.94 → 50 gives five output pictures for every six input pictures (exactly: 50 × 1001 / 60000). So each input pair is used at most once, and about one pair in six is not used. The motion search runs only for the pairs that are used.
 - When `α` is within `FRC_SNAP` (default 0.02) of 0 or 1, the output is a copy of the nearest input picture (no interpolation).
 - Grain time of the output (open question 1): the output grain `n` is committed at `tout(n)` and carries the index `n`, its content shows the scene at `tout(n) − D`. Video is then `D` late against audio of the same time. The delay is reported in `/api/v1/status` and as a metric, so the platform can delay audio by the same amount.
@@ -120,20 +120,21 @@ All steps work on the luma of the two pictures `A` and `B`. Vectors are per 8×8
 
 - Candidates per block: the search vector, the vectors of the 8 neighbours, the phase-correlation peaks of the tiles that cover the block, the zero vector, and *projected* vectors (the forward vector at `block centre − α·v`, from the previous pair).
 - Candidates closer than 0.3 px to one already in the list are dropped (on average about 8 are left).
-- Cost of a candidate: the two-sided error `|A(x − α·v) − B(x + (1 − α)·v)|` over a 12×12 window around the block, bilinear sampling, plus a small penalty for long vectors (0.02 per pixel of length). A smoothness term against the neighbours is an M1 item. The zero vector gets a bonus (`FRC_ZERO_BONUS`), so still areas stay still.
+- Cost of a candidate: the two-sided error `|A(x − α·v) − B(x + (1 − α)·v)|` over a 12×12 window around the block, bilinear sampling, plus a small penalty for long vectors (0.02 per pixel of length), plus a *consistency* term: `cons` (0.15) × the distance of `v` to the block-search vector (§4.1) at the place the block takes its pixels from in A, or in B (the smaller one, so an area seen on one side only pays once), capped at 64 px. Why: on a thin line over flat sky, a vector can take sky from above the line in A and sky from below it in B; sky matches sky, and the line vanishes. The block search there knows the real motion. Smoothness against the neighbours follows in §4.4. The zero vector gets a bonus (`FRC_ZERO_BONUS`), so still areas stay still.
 - The best candidate is refined at ½ and ¼ px.
 - One CUDA warp (32 lanes) per block; a warp shuffle sums the window.
 
 ### 4.4 Vector clean-up
 
-- 3×3 vector median.
-- At the picture border, vectors that point outside are clamped (`TODO_` measured fix for the edge glitch seen in the prototype).
+- **Propagation with smoothness**, 2 passes: each block also tries the vectors of its 8 neighbours. The cost is the full cost of §4.3 plus `smooth` (5) × the mean distance to the neighbours' vectors, each distance capped at 8 px, so a real object edge pays a bounded amount. Vectors within 1 px count as the same; a block whose neighbours all agree is skipped.
+  Why: on thin, repeating structures (a thin beam over flat sky, parallel beams) a block can match the *next* line better than its own. Its neighbours know the right motion; the smoothness term lets them win. Without it, the mix of right and wrong vectors draws the thin line twice (loop shapes).
+- **3×3 vector median**: the one of the 9 vectors with the smallest summed distance to the others. A median per x and y component would build vectors that no block chose where two motions meet.
 
 ### 4.5 Interpolation
 
 - Each pixel gets a vector by bilinear blend of the four nearest block vectors.
 - The pixel is the mean of `A(x − α·v)` and `B(x + (1 − α)·v)`, weighted `(1 − α)` and `α`, sampled with a Keys cubic (A = −0.75) on Y, Cb and Cr (chroma at half the horizontal resolution, vector halved).
-- Occlusion (areas seen in only one picture) is not handled in 1.0's first cut: one-sided picks hurt more than they helped in the prototype. A later version handles it only at vector edges with soft weights (IMPLEMENTATION_PLAN.md).
+- Occlusion (areas seen in only one picture) is not handled in 1.0: one-sided picks hurt more than they helped in the prototype, and in the worst test pictures the errors are thin lines along edges (zoom, bending cloth), not bands at object edges (IMPLEMENTATION_PLAN.md, deviation 3).
 
 ### 4.6 Modes and fallback
 
@@ -146,17 +147,19 @@ Without a usable GPU, `motion` falls back to `blend` on the CPU, logs it once, s
 
 ### 4.7 Quality measurement
 
-The repository carries `mxl-frc-eval`: it reads a raw 4:2:2 10-bit file, drops every second picture, rebuilds it at α = 0.5 from its neighbours, and prints PSNR (luma) against the real picture, for `motion` and `blend`. This doubles the motion of the real case, so it is a hard test. Numbers of the M0 engine on public 60p test clips (18 tests each, one A16 GPU):
+The repository carries `mxl-frc-eval`: it reads a raw 4:2:2 10-bit file, drops every second picture, rebuilds it at α = 0.5 from its neighbours, and prints PSNR (luma) against the real picture, for `motion` and `blend`. This doubles the motion of the real case, so it is a hard test. Numbers on public 60p test clips (18 tests each, one A16 GPU; M0 = before §4.4's propagation, the vector median and the consistency term of §4.3):
 
-| Clip | Blend dB | Motion dB | ms per picture |
-| --- | --- | --- | --- |
-| Aerial | 49.7 | 49.7 | 11.6 |
-| Boat | 27.1 | 43.1 | 13.3 |
-| Crosswalk | 29.0 | 39.7 | 14.7 |
-| DrivingPOV | 36.2 | 42.5 | 13.9 |
-| FoodMarket | 27.7 | 37.5 | 15.0 |
-| RollerCoaster | 34.1 | 41.1 | 13.2 |
-| TunnelFlag | 15.5 | 22.5 | 15.4 |
+| Clip | Blend dB | M0 dB | M1 dB | M1 worst picture dB | M1 ms per picture |
+| --- | --- | --- | --- | --- | --- |
+| Aerial | 49.7 | 49.7 | 49.7 | 47.1 | 13.1 |
+| Boat | 27.1 | 43.1 | 43.0 | 42.1 | 15.2 |
+| Crosswalk | 29.0 | 39.7 | 39.7 | 37.1 (M0 35.2) | 19.1 |
+| DrivingPOV | 36.2 | 42.5 | 42.5 | 33.9 | 15.7 |
+| FoodMarket | 27.7 | 37.5 | 37.7 | 32.4 | 18.0 |
+| RollerCoaster | 34.1 | 41.1 | 41.0 | 32.5 | 15.9 |
+| TunnelFlag | 15.5 | 22.5 | 24.2 | 21.7 | 20.2 |
+
+PSNR changes little; the gain is visible: the loop shapes on thin beams (the last one removed by the consistency term) and the glitch at a face outline are gone (crops reviewed 2026-11-27).
 
 The test clips are not in this repository (their licence does not allow it). The CI uses synthetic moving pictures (§13).
 
@@ -237,21 +240,21 @@ As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback
 - Image `ghcr.io/leeo86/mxl-frame-rate-converter`. **Private until the first test release** (the maintainer, 2026-11-27); the platform pulls it with a read-only credential through its registry mirror. Tags on `vX.Y.Z`: `X.Y.Z`, `X.Y`, `X`; `main`: `nightly-dev`, `git-<sha7>`. Labels as the siblings, plus `io.dmf.mxl.revision`.
 - `NVIDIA_DRIVER_CAPABILITIES=compute,utility`.
 - `deploy/k8s/deployment.yaml`: one GPU (`nvidia.com/gpu: 1`), pod network, uid 1000, MXL `hostPath`, `/config`, probes.
-- GPU sharing: the platform's GPU slots are time-sliced. A real-time converter at 12–16 ms per picture on an A16 GPU needs most of a 20 ms frame, so it SHOULD get a GPU of its own or an MPS share with a guaranteed part (open question 3). On an A4000-class GPU the estimate is about 4 ms per picture.
+- GPU sharing: the platform's GPU slots are time-sliced. A real-time converter at 13–21 ms per picture on an A16 GPU needs most of a 20 ms frame, so it SHOULD get a GPU of its own or an MPS share with a guaranteed part (open question 3). On an A4000-class GPU the estimate is about 4 ms per picture.
 
 ## 12. Performance targets
 
 | Case | Target |
 | --- | --- |
 | 1080p59.94 → 50, motion, A4000-class GPU | convert p99 < 8 ms; 0 late output grains in 1 h |
-| Same, one A16 GPU (lab) | convert p99 < 18 ms |
+| Same, one A16 GPU (lab) | informative only: 13–21 ms per picture (M1), too close to the 20 ms frame for real time with margin |
 | CPU of the process | < 0.5 core (upload, download, writer) |
 | Memory | < 1 GB host RSS, < 512 MB GPU memory |
 
 ## 13. Testing
 
 - **Unit (no GPU, no libmxl):** timing (α and pair choice for 59.94 → 50 over a long stretch: every output time once, five out per six in, no drift after 24 h of indexes), v210 pack and unpack, config.
-- **GPU (skips with exit 77 without a GPU):** synthetic moving textures (pan, two objects crossing, still areas): motion beats blend by a set margin (`TODO_` value from the M0 numbers), a still picture stays bit-exact, α = 0 gives `A`.
+- **GPU (skips with exit 77 without a GPU):** synthetic moving textures (pan, two objects crossing, still areas): motion above 40 dB and at least 10 dB better than blend, a still picture stays bit-exact, α = 0 gives `A`.
 - **Lab:** `mxl-frc-eval` on the test clips (§4.7) after every change to the engine, plus a visual check of crops (thin lines, picture border, crossing objects). 1 h run on the lab host with mxl-test-player as the source.
 
 ## 14. Open questions

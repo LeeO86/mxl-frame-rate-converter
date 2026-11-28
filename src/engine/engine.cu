@@ -1,7 +1,8 @@
 // The CUDA engine (SPECIFICATION §4).
 //   per input picture:  v210 or planar → float planes, luma pyramid
 //   per output picture: block search A→B, phase correlation A↔B (cuFFT), candidate choice per
-//                       8×8 block (one warp per block), 3×3 vector median, interpolation
+//                       8×8 block (one warp per block), propagation with smoothness, 3×3 vector
+//                       median, interpolation
 #include "engine/engine.hpp"
 #include "engine/v210.hpp"
 
@@ -251,9 +252,21 @@ __device__ __forceinline__ float cost(cudaTextureObject_t A, cudaTextureObject_t
     }
     return warpSum(s);
 }
+// Consistency with the forward field: distance of v to the forward vector where the block takes its
+// pixels from in A, or from in B (the smaller one: an area seen on one side only pays once), capped.
+// Stops a vector that takes flat sky from both sides and lets a thin line vanish.
+__device__ __forceinline__ float consistency(const Geo& g, const V2* fwd, int bx, int by, V2 v, float a, float cap) {
+    float cx = bx * BS + BS / 2, cy = by * BS + BS / 2;
+    auto at = [&](float x, float y) {
+        int i = min(max((int)floorf(x / BS), 0), g.bw - 1), j = min(max((int)floorf(y / BS), 0), g.bh - 1);
+        V2 f = fwd[j * g.bw + i];
+        return fabsf(v.x - f.x) + fabsf(v.y - f.y);
+    };
+    return fminf(fminf(at(cx - a * v.x, cy - a * v.y), at(cx + (1 - a) * v.x, cy + (1 - a) * v.y)), cap);
+}
 // One warp per block (blockDim 32 × 4).
-__global__ void kAssign(Geo g, cudaTextureObject_t A, cudaTextureObject_t B, float a, float zeroBonus,
-                        const V2* fwd, const V2* pc, const V2* prev, V2* out) {
+__global__ void kAssign(Geo g, cudaTextureObject_t A, cudaTextureObject_t B, float a, float zeroBonus, float cons,
+                        float consCap, const V2* fwd, const V2* pc, const V2* prev, V2* out) {
     int lane = threadIdx.x, bx = blockIdx.x * blockDim.y + threadIdx.y, by = blockIdx.y;
     if (bx >= g.bw || by >= g.bh) return;
     V2 cand[MAXC];
@@ -283,7 +296,8 @@ __global__ void kAssign(Geo g, cudaTextureObject_t A, cudaTextureObject_t B, flo
     float bc = 1e30f;
     V2 bv{0, 0};
     for (int k = 0; k < n; ++k) {
-        float c = cost(A, B, bx, by, cand[k], a, lane) + 0.02f * (fabsf(cand[k].x) + fabsf(cand[k].y));
+        float c = cost(A, B, bx, by, cand[k], a, lane) + 0.02f * (fabsf(cand[k].x) + fabsf(cand[k].y)) +
+                  cons * 144.f * consistency(g, fwd, bx, by, cand[k], a, consCap);
         if (cand[k].x == 0.f && cand[k].y == 0.f) c -= zeroBonus * 144.f;
         if (c < bc) { bc = c; bv = cand[k]; }
     }
@@ -302,19 +316,63 @@ __global__ void kAssign(Geo g, cudaTextureObject_t A, cudaTextureObject_t B, flo
 }
 
 // ------------------------------------------------------------------ clean-up (§4.4)
+// Propagation with smoothness: each block also tries the vectors of its 8 neighbours. Cost = match error
+// + smooth × the mean distance to the neighbours, each distance capped at smoothCap px (a real object edge
+// pays a bounded amount). Fixes blocks on thin lines that matched the next line instead of their own.
+__global__ void kPropagate(Geo g, cudaTextureObject_t A, cudaTextureObject_t B, float a, float zeroBonus,
+                           float smooth, float smoothCap, float cons, float consCap, const V2* fwd, const V2* in,
+                           V2* out) {
+    int lane = threadIdx.x, bx = blockIdx.x * blockDim.y + threadIdx.y, by = blockIdx.y;
+    if (bx >= g.bw || by >= g.bh) return;
+    V2 nb[8], cand[9];
+    int nn = 0, n = 0;
+    cand[n++] = in[by * g.bw + bx];
+    for (int k = 0; k < 9; ++k) {
+        int x = bx + k % 3 - 1, y = by + k / 3 - 1;
+        if (k == 4 || x < 0 || y < 0 || x >= g.bw || y >= g.bh) continue;
+        V2 v = in[y * g.bw + x];
+        nb[nn++] = v;
+        bool dup = false;
+        // within 1 px counts as the same: the errors this pass fixes are many px off
+        for (int i = 0; i < n; ++i) dup |= fabsf(cand[i].x - v.x) < 1.f && fabsf(cand[i].y - v.y) < 1.f;
+        if (!dup) cand[n++] = v;
+    }
+    if (n == 1) {   // all neighbours agree: nothing to choose
+        if (lane == 0) out[by * g.bw + bx] = cand[0];
+        return;
+    }
+    float bc = 1e30f;
+    V2 bv = cand[0];
+    for (int k = 0; k < n; ++k) {
+        V2 v = cand[k];
+        float c = cost(A, B, bx, by, v, a, lane) + 0.02f * (fabsf(v.x) + fabsf(v.y)) +
+                  cons * 144.f * consistency(g, fwd, bx, by, v, a, consCap);
+        if (v.x == 0.f && v.y == 0.f) c -= zeroBonus * 144.f;
+        float sm = 0.f;
+        for (int m = 0; m < nn; ++m) sm += fminf(fabsf(v.x - nb[m].x) + fabsf(v.y - nb[m].y), smoothCap);
+        c += smooth * 144.f * sm / nn;
+        if (c < bc) { bc = c; bv = v; }
+    }
+    if (lane == 0) out[by * g.bw + bx] = bv;
+}
+
+// Vector median: the one of the 9 vectors with the smallest summed distance to the others. Unlike a
+// median per component it never builds a vector that no block chose (two motions meeting at an edge).
 __global__ void kMedian(Geo g, const V2* in, V2* out) {
     int bx = blockIdx.x * blockDim.x + threadIdx.x, by = blockIdx.y * blockDim.y + threadIdx.y;
     if (bx >= g.bw || by >= g.bh) return;
-    float xs[9], ys[9];
+    V2 v[9];
     int n = 0;
     for (int j = -1; j <= 1; ++j)
-        for (int i = -1; i <= 1; ++i) {
-            V2 v = in[min(max(by + j, 0), g.bh - 1) * g.bw + min(max(bx + i, 0), g.bw - 1)];
-            xs[n] = v.x; ys[n] = v.y; ++n;
-        }
-    for (int i = 1; i < 9; ++i) for (int j = i; j > 0 && xs[j] < xs[j - 1]; --j) { float t = xs[j]; xs[j] = xs[j - 1]; xs[j - 1] = t; }
-    for (int i = 1; i < 9; ++i) for (int j = i; j > 0 && ys[j] < ys[j - 1]; --j) { float t = ys[j]; ys[j] = ys[j - 1]; ys[j - 1] = t; }
-    out[by * g.bw + bx] = V2{xs[4], ys[4]};
+        for (int i = -1; i <= 1; ++i) v[n++] = in[min(max(by + j, 0), g.bh - 1) * g.bw + min(max(bx + i, 0), g.bw - 1)];
+    int best = 4;
+    float bd = 1e30f;
+    for (int k = 0; k < 9; ++k) {
+        float d = 0.f;
+        for (int m = 0; m < 9; ++m) d += fabsf(v[k].x - v[m].x) + fabsf(v[k].y - v[m].y);
+        if (d < bd) { bd = d; best = k; }
+    }
+    out[by * g.bw + bx] = v[best];
 }
 
 // ------------------------------------------------------------------ interpolation (§4.5)
@@ -384,7 +442,7 @@ struct Engine::Impl {
     Plane oy, ocb, ocr;
     int lw[LV], lh[LV];
     V2* field[LV] = {};
-    V2 *pc = nullptr, *vAssign = nullptr, *vMedian = nullptr, *prev = nullptr;
+    V2 *pc = nullptr, *vAssign = nullptr, *vProp = nullptr, *vMedian = nullptr, *prev = nullptr;
     float *tileA = nullptr, *tileB = nullptr;
     cufftComplex *specA = nullptr, *specB = nullptr;
     cufftHandle planR2C = 0, planC2R = 0;
@@ -430,6 +488,7 @@ Engine::Engine(const EngineConfig& cfg) : d_(std::make_unique<Impl>()) {
     const size_t nb = (size_t)g.bw * g.bh * sizeof(V2);
     CK(cudaMalloc(&d.pc, (size_t)g.nt * PK * sizeof(V2)));
     CK(cudaMalloc(&d.vAssign, nb));
+    CK(cudaMalloc(&d.vProp, nb));
     CK(cudaMalloc(&d.vMedian, nb));
     CK(cudaMalloc(&d.prev, nb));
     CK(cudaMemset(d.prev, 0, nb));
@@ -453,7 +512,7 @@ Engine::~Engine() {
     for (auto& e : d.ev) if (e) cudaEventDestroy(e);
     if (d.planR2C) cufftDestroy(d.planR2C);
     if (d.planC2R) cufftDestroy(d.planC2R);
-    for (void* p : {(void*)d.pc, (void*)d.vAssign, (void*)d.vMedian, (void*)d.prev, (void*)d.tileA, (void*)d.tileB,
+    for (void* p : {(void*)d.pc, (void*)d.vAssign, (void*)d.vProp, (void*)d.vMedian, (void*)d.prev, (void*)d.tileA, (void*)d.tileB,
                     (void*)d.specA, (void*)d.specB, (void*)d.staging})
         if (p) cudaFree(p);
     for (auto* f : d.field) if (f) cudaFree(f);
@@ -535,9 +594,17 @@ void Engine::convert(int a, int b, float alpha, Mode mode) {
     checkFft(cufftExecC2R(d.planC2R, d.specA, d.tileA), "C2R");
     kPeaks<<<g.nt, 256, 0, d.st>>>(d.tileA, d.pc);
     CK(cudaEventRecord(d.ev[2], d.st));
-    kAssign<<<dim3((g.bw + 3) / 4, g.bh), dim3(32, 4), 0, d.st>>>(g, A.y.tex, B.y.tex, alpha, d.cfg.zeroBonus, d.field[0],
-                                                                  d.pc, d.prev, d.vAssign);
-    kMedian<<<grid2(g.bw, g.bh, b8), b8, 0, d.st>>>(g, d.vAssign, d.vMedian);
+    kAssign<<<dim3((g.bw + 3) / 4, g.bh), dim3(32, 4), 0, d.st>>>(g, A.y.tex, B.y.tex, alpha, d.cfg.zeroBonus, d.cfg.cons,
+                                                                  d.cfg.consCap, d.field[0], d.pc, d.prev, d.vAssign);
+    const V2* field = d.vAssign;
+    for (int i = 0; i < d.cfg.propagate; ++i) {   // ping-pong between vProp and vAssign
+        V2* dst = i % 2 == 0 ? d.vProp : d.vAssign;
+        kPropagate<<<dim3((g.bw + 3) / 4, g.bh), dim3(32, 4), 0, d.st>>>(g, A.y.tex, B.y.tex, alpha, d.cfg.zeroBonus,
+                                                                          d.cfg.smooth, d.cfg.smoothCap, d.cfg.cons, d.cfg.consCap,
+                                                                          d.field[0], field, dst);
+        field = dst;
+    }
+    kMedian<<<grid2(g.bw, g.bh, b8), b8, 0, d.st>>>(g, field, d.vMedian);
     CK(cudaEventRecord(d.ev[3], d.st));
     kInterp<<<grid2(g.w, g.h, b16), b16, 0, d.st>>>(g, A, B, alpha, d.vMedian, d.oy, d.ocb, d.ocr);
     CK(cudaMemcpyAsync(d.prev, d.vMedian, (size_t)g.bw * g.bh * sizeof(V2), cudaMemcpyDeviceToDevice, d.st));
