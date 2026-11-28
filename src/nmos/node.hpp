@@ -19,16 +19,14 @@ public:
     NmosNode(Config config, RouteFn route);
     ~NmosNode();
 
-    // Opens the Node and Connection APIs and registers. Throws when the port is taken or when
-    // NMOS_ENABLE is set in a build without nmos-cpp.
-    void start();
+    // Opens the Node and Connection APIs and registers, with the output flow (one per process in
+    // 1.0): its source, flow, sender and the sender's IS-05 parameters. Throws when the port is
+    // taken or when NMOS_ENABLE is set in a build without nmos-cpp.
+    void start(std::string const& flowId, std::string const& domainId);
     // Deregisters (the IS-04 resources go away, node last) and stops.
     void stop();
     // True when the Query API knows the node (or no registry is set, or NMOS is off).
     [[nodiscard]] bool registered() const;
-    // The output flow (one per process in 1.0): the source, flow, sender and the sender's IS-05
-    // parameters follow. Safe to call before start().
-    void setOutputFlow(std::string const& flowId, std::string const& domainId);
     // Shows a route restored at start in the receiver's IS-05 active and staged documents and
     // its IS-04 subscription. Does not call the route callback.
     void restoreRoute(Route const& route);

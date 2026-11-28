@@ -116,8 +116,7 @@ int main(int argc, char** argv) {
         try {
             pipeline.start();
             if (config.webEnable) http.start(config.webPort, [&](const frc::HttpRequest& r) { return api.handle(r); });
-            node.setOutputFlow(pipeline.outputFlowId(), pipeline.domainId());
-            node.start();
+            node.start(pipeline.outputFlowId(), pipeline.domainId());
             node.restoreRoute(state.route());
         } catch (const frc::ConfigError& e) {
             frc::logError("startup", {{"error", e.what()}});

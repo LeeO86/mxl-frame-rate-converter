@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the node from the container image with the caller's environment, for tests/nmos/amwa.sh:
-#   FRC_IMAGE=mxl-frc:ci tests/nmos/amwa.sh off tests/nmos/node-in-image.sh
+#   FRC_IMAGE=mxl-frc:ci tests/nmos/amwa.sh tests/nmos/node-in-image.sh
 # Host network (the testing tool and the registry reach the node's ports), the MXL root and the
 # state directory at the same paths, the caller's uid. SIGTERM reaches the node (docker run
 # forwards it), so the deregistration check works. No GPU: the converter blends on the CPU.

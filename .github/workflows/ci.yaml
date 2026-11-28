@@ -58,8 +58,8 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install -q --disable-pip-version-check -r "$RUNNER_TEMP/nmos-testing/requirements.txt"
       - name: Kernel TAI offset (CLOCK_TAI = UTC + 37 s)
         run: sudo tests/nmos/set-tai-offset.py 37
-      - name: AMWA (tests/nmos/amwa.sh off)
-        run: tests/nmos/amwa.sh off tests/nmos/node-in-image.sh
+      - name: AMWA (tests/nmos/amwa.sh)
+        run: tests/nmos/amwa.sh tests/nmos/node-in-image.sh
         env:
           FRC_IMAGE: mxl-frc:ci
           NMOS_TESTING_DIR: ${{ runner.temp }}/nmos-testing

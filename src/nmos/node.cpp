@@ -11,7 +11,6 @@
 #include <iostream>
 #include <limits>
 #include <mutex>
-#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -66,7 +65,7 @@ struct NmosNode::Impl
         bool active = false;
     };
     std::vector<SubUpdate> subscriptions;
-    std::optional<std::pair<std::string, std::string>> flow;   // flow id, domain id
+    std::string flowId, domainId;   // the output flow (start())
 #if defined(FRC_WITH_NMOS)
     std::thread thread;
     nmos::node_model* model = nullptr;
@@ -105,12 +104,6 @@ bool NmosNode::registered() const
     return httpGet(url, 700).status == 200;
 }
 
-void NmosNode::setOutputFlow(std::string const& flowId, std::string const& domainId)
-{
-    std::lock_guard lock{impl_->pendingMu};
-    impl_->flow = std::make_pair(flowId, domainId);
-}
-
 void NmosNode::restoreRoute(Route const& route)
 {
 #if defined(FRC_WITH_NMOS)
@@ -138,7 +131,7 @@ void NmosNode::restoreRoute(Route const& route)
 }
 
 #if !defined(FRC_WITH_NMOS)
-void NmosNode::start()
+void NmosNode::start(std::string const&, std::string const&)
 {
     if (impl_->config.nmosEnable)
     {
@@ -229,8 +222,10 @@ bool uuidOk(std::string const& text)
 }
 } // namespace
 
-void NmosNode::start()
+void NmosNode::start(std::string const& flowId, std::string const& domainId)
 {
+    impl_->flowId = flowId;
+    impl_->domainId = domainId;
     if (!impl_->config.nmosEnable)
     {
         return;
@@ -390,6 +385,7 @@ void NmosNode::start()
 
                     nodeModel.notify();
                     lock.unlock();
+                    applyFlow(nodeModel, ids, impl_->flowId, impl_->domainId);
                     {
                         std::lock_guard readyLock{impl_->readyMu};
                         impl_->modelReady = true;
@@ -424,15 +420,9 @@ void NmosNode::start()
             while (impl_->running.load())
             {
                 std::vector<Impl::SubUpdate> batch;
-                std::optional<std::pair<std::string, std::string>> flow;
                 {
                     std::lock_guard lock{impl_->pendingMu};
                     batch.swap(impl_->subscriptions);
-                    flow.swap(impl_->flow);
-                }
-                if (flow)
-                {
-                    applyFlow(nodeModel, impl_->ids, flow->first, flow->second);
                 }
                 if (!batch.empty())
                 {
