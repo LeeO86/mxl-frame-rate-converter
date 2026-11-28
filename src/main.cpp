@@ -80,10 +80,7 @@ int main(int argc, char** argv) {
         };
         metrics.set("mode", modeLabels(config.mode), 1);
         metrics.set("nmos_registry_up", {}, 0);
-        for (const char* name : {"input_grains_total", "input_resyncs_total", "pairs_estimated_total", "pairs_missing_total", "frames_interpolated_total",
-                                 "frames_copied_total", "output_frames_total", "output_frames_late_total", "output_frames_repeated_total", "nmos_activations_total"})
-            metrics.inc(name, {}, 0);
-        metrics.inc("frames_fallback_total", {{"reason", "late"}}, 0);
+        metrics.inc("nmos_activations_total", {}, 0);
 
         frc::AppState state;
         if (auto route = frc::loadRoute(config.stateDir)) {

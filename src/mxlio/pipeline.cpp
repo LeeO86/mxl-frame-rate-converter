@@ -30,7 +30,7 @@ namespace {
 constexpr int kW = 1920, kH = 1080;                 // 1.0 raster (§1)
 constexpr Rate kIn{60000, 1001}, kOut{50, 1};       // 1.0 rates (§1)
 constexpr int kOutbox = 4;                          // converted pictures waiting for the writer
-constexpr int kGpuSlots = 6;                        // input pictures kept on the GPU (§2.2)
+constexpr int kGpuSlots = 3;                        // input pictures kept on the GPU: A, B and the next one (§2.2)
 const size_t kStride = v210Stride(kW);
 const size_t kBytes = kStride * kH;
 
@@ -113,6 +113,11 @@ struct Pipeline::Impl {
     Impl(Config c, AppState& s, Metrics& m) : cfg(std::move(c)), state(s), metrics(m), ids(makeNmosIds(cfg.nmosSeed)) {
         live = Live{cfg.mode, cfg.snap, cfg.zeroBonus, cfg.holdMs};
         for (auto& o : outbox) o.pic.resize(kBytes);
+        // Counters start at 0 so /metrics shows them before the first event.
+        for (const char* name : {"input_grains_total", "input_resyncs_total", "pairs_estimated_total", "pairs_missing_total", "frames_interpolated_total",
+                                 "frames_copied_total", "output_frames_total", "output_frames_late_total", "output_frames_repeated_total"})
+            metrics.inc(name, {}, 0);
+        metrics.inc("frames_fallback_total", {{"reason", "late"}}, 0);
     }
 
     Live liveSettings() {

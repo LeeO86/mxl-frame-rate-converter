@@ -71,7 +71,7 @@ Out of scope: audio, scaling, colour conversion, compressed flows, ST 2110 I/O.
 ### 2.2 Input
 
 - The converter thread follows the routed flow like mxl-multiviewer §5.3: `not_routed`, `waiting`, `running`, `holding`, `no_signal`, `format_mismatch`, resync, flow re-creation. The age of the newest grain decides between `running`, `holding` (older than 3 frames + `D`) and `no_signal` (older than `FRC_HOLD_MS` + `D`).
-- It reads only the pictures it needs, `A` and `B`, by grain index straight from the input flow's ring; the ring holds `MXL_HISTORY_DURATION_NS` of pictures, far more than `D`. A picture is uploaded once into a GPU cache of 6 pictures (B of one pair is often A of the next). After the upload the converter checks that the writer did not reuse the grain's slot meanwhile.
+- It reads only the pictures it needs, `A` and `B`, by grain index straight from the input flow's ring; the ring holds `MXL_HISTORY_DURATION_NS` of pictures, far more than `D`. A picture is uploaded once into a GPU cache of 3 pictures (B of one pair is often A of the next, so it holds A, B and the next picture). After the upload the converter checks that the writer did not reuse the grain's slot meanwhile.
 - A missing input picture (a gap, or one that arrives too late) means the pair cannot be built; the output takes the picture of the pair that is there and counts `pairs_missing_total`. With neither, the writer repeats.
 
 ### 2.3 Converter
