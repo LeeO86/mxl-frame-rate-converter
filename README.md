@@ -4,7 +4,7 @@ Motion-compensated frame-rate converter for [MXL](https://github.com/dmf-mxl/mxl
 
 First target: 1080p59.94 in, 1080p50 out.
 
-Status: work in progress, no release yet. The GPU engine (M0, M1), the MXL function (M2) and its NMOS node (M3) exist; the first test release comes next. See `SPECIFICATION.md` and `IMPLEMENTATION_PLAN.md`.
+Status: test release 0.1.0 (private image `ghcr.io/leeo86/mxl-frame-rate-converter:0.1.0`). The GPU engine (M0, M1), the MXL function (M2) and its NMOS node (M3) are done. See `SPECIFICATION.md`, `IMPLEMENTATION_PLAN.md`, and `docs/performance.md` for speed per GPU and which `FRC_DELAY_MS` to use (50 on an A4000, 80 on an A16).
 
 ## How it works, in short
 

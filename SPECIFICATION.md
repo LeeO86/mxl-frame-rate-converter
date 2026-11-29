@@ -92,7 +92,7 @@ Out of scope: audio, scaling, colour conversion, compressed flows, ST 2110 I/O.
 - MXL: the platform pin (`dmf-mxl/mxl` `release/v1.1` at `218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7`), `-DMXL_ENABLE_FABRICS_OFI=OFF`.
 - nmos-cpp: the siblings' commit (`fe303849527394b03bdedc8f161f377fe458bb62`).
 - cuFFT (phase correlation). No other GPU library.
-- Base image `nvidia/cuda:12.6.3-runtime-ubuntu24.04` (`TODO_` check the size; base plus cuFFT). Runs as uid/gid 1000.
+- Base image `nvidia/cuda:12.6.3-base-ubuntu24.04` plus cuFFT from the build stage (0.84 GB instead of 2.43 GB with the `runtime` image). Runs as uid/gid 1000.
 - `frc-core`: the engine (CUDA) and the timing logic (plain C++). It links neither libmxl nor nmos-cpp, so the tests and `mxl-frc-eval` build without them.
 
 ---
@@ -238,13 +238,13 @@ As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback
 - `NVIDIA_DRIVER_CAPABILITIES=compute,utility`.
 - `deploy/k8s/deployment.yaml`: one GPU (`nvidia.com/gpu: 1`), pod network, uid 1000, MXL `hostPath`, `/config`, probes.
 - `docker/docker-compose.demo.yaml`: one machine with a GPU (registry, synthetic 1080p59.94 feed, converter, IS-05 route, Prometheus, Grafana with `deploy/grafana/mxl-frame-rate-converter.json`).
-- GPU sharing: the platform's GPU slots are time-sliced. A real-time converter at 13–21 ms per picture on an A16 GPU needs most of a 20 ms frame, so it SHOULD get a GPU of its own or an MPS share with a guaranteed part (open question 3). On an A4000-class GPU the estimate is about 4 ms per picture.
+- GPU sharing: the platform's GPU slots are time-sliced. A real-time converter at 13–21 ms per picture on an A16 GPU needs most of a 20 ms frame, so it SHOULD get a GPU of its own or an MPS share with a guaranteed part (open question 3). On an A4000 shared by time-slicing with two other functions it measured 11 ms average and 23 ms max, real time with the default delay (`docs/performance.md`).
 
 ## 12. Performance targets
 
 | Case | Target |
 | --- | --- |
-| 1080p59.94 → 50, motion, A4000-class GPU | convert p99 < 8 ms; 0 late output grains in 1 h |
+| 1080p59.94 → 50, motion, A4000-class GPU | 0 late output grains in 1 h at `FRC_DELAY_MS=50` (measured: 0 in 70 min, shared GPU; p99 16–20 ms, not the 8 ms first estimated) |
 | Same, one A16 GPU (lab) | informative only: 13–21 ms per picture (M1); in the MXL function 18 ms average, 25 ms max, real time with `FRC_DELAY_MS=80` (1 h, 0 late, M2) |
 | CPU of the process | < 0.5 core (upload, download, writer) |
 | Memory | < 1 GB host RSS, < 512 MB GPU memory |
