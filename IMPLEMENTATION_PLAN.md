@@ -84,6 +84,17 @@ M3 done.
 - Release 0.1.0 (test) to the private package; platform test with the maintainer's OK.
 - Repository and package public after the maintainer's OK.
 
+Platform functional test, 2026-11-29 (image git-94910d3, before 0.1.0): A4000 shared by time-slicing with two other real-time functions, synthetic 1080p59.94 feed from `mxl-frc-labtool`, NMOS registered, route set over IS-05.
+
+| Run | Delay | Length | Average / max per picture | Late, repeated, fallback, missing, resyncs | Copied |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 80 ms | 2.5 min | 12.2 / 20.6 ms | 0 | 4.0 % |
+| 2 + 3 | 50 ms | 70 min (212,567 pictures) | 11.2 / 22.7 ms | 0 | 4.1 % |
+
+- 0.38 % of the conversions took 20–30 ms, none more than 30 ms; the 50 ms delay covers them. The other functions on the GPU got no new late or missed frames.
+- GPU memory did not grow over the hour. Logs: no warnings. After SIGTERM the node, sender and receiver were gone from the registry and the output flow was removed.
+- Open: the process used 0.71 core, above the 0.5-core target (§12); to be measured and reduced. The visual check was a still picture only.
+
 ## Deviations
 
 1. 1.0 uses only the pictures A and B (§2.1, §4). The prototype's one-sided occlusion errors needed P and N but made the result worse, so they are off; P and N return with the occlusion work of M1. Minimum delay drops to one input frame plus processing; default 50 ms.
