@@ -43,6 +43,7 @@ The converter thread used to spin a CPU core while it waited for the GPU (CUDA's
 
 - Lab A16: 1.01 → 0.20 core. About 0.06 core of that is the writer thread copying pictures into the output flow.
 - Waking up costs about 0.5–1 ms per picture, and 2–3 ms on the maximum.
+- On a busy host the wake-up can come late. Lab A16, delay 80, 3 min each, host load 2–12: spinning 0 fallback (0 and 2 repeated); sleeping 2 and 28 fallback (1 and 11 repeated), 0 late in all runs. On the A4000 (11 ms per picture, delay 50) the margin is much larger. If the platform shows fallbacks, a later version can spin again for the last part of the GPU time.
 
 ## Image size
 
