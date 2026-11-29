@@ -93,7 +93,8 @@ Platform functional test, 2026-11-29 (image git-94910d3, before 0.1.0): A4000 sh
 
 - 0.38 % of the conversions took 20–30 ms, none more than 30 ms; the 50 ms delay covers them. The other functions on the GPU got no new late or missed frames.
 - GPU memory did not grow over the hour. Logs: no warnings. After SIGTERM the node, sender and receiver were gone from the registry and the output flow was removed.
-- Open: the process used 0.71 core, above the 0.5-core target (§12); to be measured and reduced. The visual check was a still picture only.
+- Open: the visual check was a still picture only.
+- CPU (0.71 core, above the 0.5-core target of §12): the converter thread spun a CPU core while it waited for the GPU (CUDA's default). It now sleeps while waiting (`cudaDeviceScheduleBlockingSync`). Lab, A16: 1.01 → 0.20 core; waking up costs about 0.5–1 ms per picture (max +2–3 ms), well inside the delay.
 
 ## Deviations
 

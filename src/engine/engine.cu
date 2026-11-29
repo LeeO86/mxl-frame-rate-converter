@@ -467,6 +467,10 @@ Engine::Engine(const EngineConfig& cfg) : d_(std::make_unique<Impl>()) {
     Impl& d = *d_;
     d.cfg = cfg;
     CK(cudaSetDevice(cfg.device));
+    // Wait for the GPU asleep, not by spinning: the default spin costs one CPU core for the whole
+    // GPU time of every picture. Only fails when the device is already in use in this process
+    // (then the default stays); clear that error so later checks don't see it.
+    if (cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync) != cudaSuccess) cudaGetLastError();
     CK(cudaStreamCreateWithFlags(&d.st, cudaStreamNonBlocking));
     Geo& g = d.g;
     g.w = cfg.width; g.h = cfg.height; g.cw = cfg.width / 2;

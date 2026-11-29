@@ -10,3 +10,4 @@
 - M3: NMOS node (nmos-cpp): one IS-05 receiver for 1080p59.94 v210, the 1080p50 source, flow and sender, BCP-007-03 MXL transport, route saved and restored, registration and clean deregistration; `/readyz` waits for the registration; NMOS ids in `/api/v1/info`; `NMOS_TAGS` checked at start. AMWA tests (IS-04-01, IS-05-01, IS-05-02, BCP-007-03-01) in CI. `docker/docker-compose.demo.yaml`, `deploy/k8s/deployment.yaml`, `deploy/grafana/`, `deploy/prometheus/`.
 - M3: `NMOS_QUERY_PORT` defaults to the registration port + 1 (was a fixed 3211); the status page uses a dark colour scheme for its controls.
 - M3 simplifications: the node gets the output flow in `start()` (no hand-over queue); `tests/nmos/amwa.sh` has only the DNS-SD off mode and takes just the node binary.
+- M4: the converter thread sleeps while it waits for the GPU instead of spinning (CPU 1.0 → 0.2 core on the lab GPU).
