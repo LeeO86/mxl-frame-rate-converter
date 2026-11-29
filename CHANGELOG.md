@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-11-29, test release)
 
 - M0: CUDA engine (block search, phase correlation, candidate choice, median, cubic interpolation), exact 59.94 → 50 timing, v210 on CPU and GPU, `mxl-frc-eval`, unit and GPU tests.
 - M1 part 1: propagation passes with a capped smoothness term and a true vector median; removes the loop shapes on thin beams and the glitch at object outlines. `mxl-frc-eval --propagate/--smooth/--smooth-cap`.
@@ -11,3 +11,4 @@
 - M3: `NMOS_QUERY_PORT` defaults to the registration port + 1 (was a fixed 3211); the status page uses a dark colour scheme for its controls.
 - M3 simplifications: the node gets the output flow in `start()` (no hand-over queue); `tests/nmos/amwa.sh` has only the DNS-SD off mode and takes just the node binary.
 - M4: the converter thread sleeps while it waits for the GPU instead of spinning (CPU 1.0 → 0.2 core on the lab GPU).
+- M4: smaller image (CUDA `base` plus cuFFT, 2.43 → 0.84 GB uncompressed); `docs/performance.md` (A4000 and A16 numbers, which delay to use).

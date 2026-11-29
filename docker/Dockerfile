@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# The function image (SPECIFICATION §3, §11): CUDA runtime base, uid 1000. MXL_REF is the MXL pin
+# The function image (SPECIFICATION §3, §11): small CUDA base (cudart) plus cuFFT, uid 1000. MXL_REF is the MXL pin
 # (also the io.dmf.mxl.revision label). NMOS_CPP_REF is the nmos-cpp pin of the sibling functions.
 ARG CUDA_VERSION=12.6.3
 
@@ -52,12 +52,14 @@ RUN cmake -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFRC_MXL_REVISION="${MX
     && cmake --build /build -j"$(nproc)" \
     && /build/unit-tests
 
-FROM nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu24.04 AS runtime
+FROM nvidia/cuda:${CUDA_VERSION}-base-ubuntu24.04 AS runtime
 ARG MXL_REF=218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
 ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         ca-certificates libcpprest2.10 libboost-chrono1.83.0t64 libboost-thread1.83.0 libssl3t64 libavahi-compat-libdnssd1 \
     && rm -rf /var/lib/apt/lists/*
+# The binaries need only cudart (in the base image) and cuFFT, not the whole CUDA runtime image.
+COPY --from=build /usr/local/cuda/lib64/libcufft.so.11* /usr/local/lib/
 COPY --from=build /opt/mxl/lib/ /usr/local/lib/
 COPY --from=build /tmp/mxl/build/vcpkg_installed/x64-linux/lib/ /usr/local/lib/
 COPY --from=build /build/mxl-frame-rate-converter /build/mxl-frc-eval /build/mxl-frc-labtool /build/gpu-tests /usr/local/bin/
