@@ -54,7 +54,7 @@ Out of scope: audio, scaling, colour conversion, compressed flows, ST 2110 I/O.
 │  output writer (TAI paced, at the output rate)                     │
 │    mxlFlowWriter: commits grain N at its time                      │
 │                                                                    │
-│  nmos-cpp node · REST and status page · /metrics                   │
+│  nmos-cpp node · REST and web UI · /metrics                        │
 └────────────────────────────────────────────────────────────────────┘
         │ one video/v210 flow at the output rate
         ▼
@@ -242,7 +242,7 @@ The sibling set, with these defaults: `MXL_DOMAIN_SCAN_PATH` `/Volumes/mxl`, `MX
 
 ---
 
-## 8. REST and status page
+## 8. REST and web UI
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -251,7 +251,7 @@ The sibling set, with these defaults: `MXL_DOMAIN_SCAN_PATH` `/Volumes/mxl`, `MX
 | GET/PUT | `/api/v1/config` | flat key update; `restart_required` |
 | GET | `/api/v1/config/export`, POST `/api/v1/config/import`, GET `/api/v1/config/env` | as the siblings |
 
-A small status page on `/` (the family look; state, mode, timings, settings). No preview and no widgets in 1.0: the output is an ordinary flow for mxl-webrtc-monitor or the multiviewer.
+The web UI on `/` is a Vue 3 single-file page built into the binary (as mxl-talktome-bridge; `web/`, embedded by `cmake/EmbedFile.cmake`), with the tabs Status, Settings and NMOS. It reads the REST API above and gets the status from the WebSocket `/api/v1/events` (the `/api/v1/status` document, about 3 times a second; it polls every 2 s while the socket is down). No preview and no widgets: the output is an ordinary flow for mxl-webrtc-monitor or the multiviewer.
 
 Probes: `/livez` 200 while the converter and writer heartbeats are younger than 5 s. `/readyz` 200 when the writer runs, the output flow exists and (with a registry) the node is registered.
 
@@ -265,9 +265,10 @@ As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback
 
 ## 11. Deployment
 
-- Image `ghcr.io/leeo86/mxl-frame-rate-converter`. **Private until the first test release** (the maintainer, 2026-11-27); the platform pulls it with a read-only credential through its registry mirror. Tags on `vX.Y.Z`: `X.Y.Z`, `X.Y`, `X`; `main`: `nightly-dev`, `git-<sha7>`. Labels as the siblings, plus `io.dmf.mxl.revision`.
+- Image `ghcr.io/leeo86/mxl-frame-rate-converter`. Tags on `vX.Y.Z`: `X.Y.Z`, `X.Y`, `X`; `main`: `nightly-dev`, `git-<sha7>`. Labels as the siblings, plus `io.dmf.mxl.revision`.
+- Release: a `vX.Y.Z` tag must match the CMake version and have a `## [X.Y.Z]` section in the CHANGELOG; the `Container` workflow then builds the image and creates the GitHub release with that section, `image-digest.txt` and the deploy manifests. A release tag is never moved.
 - `NVIDIA_DRIVER_CAPABILITIES=compute,utility`.
-- `deploy/k8s/deployment.yaml`: one GPU (`nvidia.com/gpu: 1`), pod network, uid 1000, MXL `hostPath`, `/config`, probes.
+- `deploy/k8s/deployment.yaml`: one GPU (`nvidia.com/gpu: 1`), pod network, uid 1000, MXL `hostPath`, `/config`, probes, and the Service. `deploy/monitoring/servicemonitor.yaml`: Prometheus Operator scrape of that Service.
 - `docker/docker-compose.demo.yaml`: one machine with a GPU (registry, synthetic 1080p59.94 feed, converter, IS-05 route, Prometheus, Grafana with `deploy/grafana/mxl-frame-rate-converter.json`).
 - GPU sharing: the platform's GPU slots are time-sliced. A real-time converter at 13–21 ms per picture on an A16 GPU needs most of a 20 ms frame, so it SHOULD get a GPU of its own or an MPS share with a guaranteed part (open question 3). On an A4000 shared by time-slicing with two other functions it measured 11 ms average and 23 ms max, real time with the default delay (`docs/performance.md`).
 

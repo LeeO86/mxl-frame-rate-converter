@@ -1,7 +1,6 @@
 #include "ops/api.hpp"
 
 #include "nmos/ids.hpp"
-#include "ops/page.hpp"
 #include "util/jsonutil.hpp"
 #include "util/logging.hpp"
 
@@ -160,7 +159,15 @@ HttpResponse Api::handle(const HttpRequest& request) {
     if (path == "/" && method == "GET") {
         HttpResponse r;
         r.contentType = "text/html; charset=utf-8";
-        r.body = kStatusPage;
+        r.body = !index_.empty() ? index_
+                                 : "<!doctype html><title>Frame Rate Converter</title><p>Frame Rate Converter: this build has no web UI "
+                                   "(npm was not found). The API is at <a href=\"api/v1/status\">/api/v1/status</a>.</p>";
+        return r;
+    }
+    // The web UI's live view: the status, pushed by main() a few times a second (§8).
+    if (path == "/api/v1/events" && method == "GET") {
+        HttpResponse r;
+        r.websocket = true;
         return r;
     }
     if (path == "/livez") return live() ? jsonResponse(200, "{\"status\":\"ok\"}") : jsonResponse(503, "{\"status\":\"stale\"}");

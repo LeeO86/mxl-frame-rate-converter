@@ -2,3 +2,5 @@ build/
 .git/
 .cache/
 *.yuv
+web/node_modules/
+web/dist/

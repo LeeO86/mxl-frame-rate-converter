@@ -128,6 +128,11 @@ Step 3, interlaced input with rate conversion (SPECIFICATION §2.1, §4.8, §8, 
 
 - 59.94p output with interpolation is too much for the A16, as for progressive input (step 1). Crop of 1080i59.94 → 1080p50 (Crosswalk): no combing, no double images. `mxl_frc_conversion{input="1080i59.94",output="1080p23.98",deinterlace="motion_adaptive"} 1` as expected.
 
+Parity with the sibling functions before 1.0.0:
+- Web UI: Vue 3 single-file page (tabs Status, Settings, NMOS) instead of the hand-written page, embedded at build time, live status over the WebSocket `/api/v1/events`. Screenshots checked in the lab (dark, light, 420 px wide); fixed on the way: a lone panel in the status grid (now 2 × 2), stretched settings panels, uneven table rows, the default NMOS seed shown as empty.
+- `deploy/monitoring/servicemonitor.yaml`; the release workflow creates the GitHub release on a `vX.Y.Z` tag (CHANGELOG section, image digest, deploy manifests).
+- History scan before going public: no internal host names, addresses, ticket ids or organisation names; the names of the public test clips appear in tables and commit messages (no clips or frames).
+
 ## Deviations
 
 1. 1.0 uses only the pictures A and B (§2.1, §4). The prototype's one-sided occlusion errors needed P and N but made the result worse, so they are off; P and N return with the occlusion work of M1. Minimum delay drops to one input frame plus processing; default 50 ms.
