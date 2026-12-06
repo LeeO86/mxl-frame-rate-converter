@@ -1,6 +1,7 @@
 #include "nmos/node.hpp"
 
 #include "nmos/ids.hpp"
+#include "engine/formats.hpp"
 #include "util/httpclient.hpp"
 #include "util/logging.hpp"
 
@@ -179,13 +180,12 @@ void tagList(nmos::resource& resource, std::map<std::string, std::vector<std::st
     }
 }
 
-// The output source, flow, sender and the sender's IS-05 parameters (§6.1). 1.0 has one output
-// format, so this runs once.
-void applyFlow(nmos::node_model& model, NmosIds const& ids, std::string const& flowId, std::string const& domainId)
+// The output source, flow, sender and the sender's IS-05 parameters (§6.1). The output rate is
+// FRC_OUTPUT_RATE (a change needs a restart), so this runs once.
+void applyFlow(nmos::node_model& model, NmosIds const& ids, std::string const& flowId, std::string const& domainId, nmos::rational rate)
 {
     using web::json::value;
     auto lock = model.write_lock();
-    nmos::rational const rate{50, 1};
     auto source = nmos::make_video_source(us(ids.source), us(ids.device), nmos::clock_names::clk0, rate, model.settings);
     source.data[U("label")] = value::string(U("FRC Out Video"));
     tagGroup(source, "FRC Out", "Video");
@@ -355,14 +355,16 @@ void NmosNode::start(std::string const& flowId, std::string const& domainId)
                     tagList(device, config.nmosTags);
                     nmos::insert_resource(nodeModel.node_resources, std::move(device));
 
-                    // The receiver (§5): 1080p59.94 v210 only.
+                    // The receiver (§5): 1080p v210 at the supported rates.
                     auto receiver = nmos::make_receiver(us(ids.receiver), us(ids.device), nmos::transports::mxl, {}, nmos::formats::video,
                         {nmos::media_types::video_v210}, nodeModel.settings);
                     receiver.data[U("label")] = value::string(U("FRC In Video"));
                     tagGroup(receiver, "FRC In", "Video");
                     web::json::value set = web::json::value::object();
                     set[U("urn:x-nmos:cap:format:media_type")] = nmos::make_caps_string_constraint({nmos::media_types::video_v210.name});
-                    set[U("urn:x-nmos:cap:format:grain_rate")] = nmos::make_caps_rational_constraint({{60000, 1001}});
+                    std::vector<nmos::rational> rates;
+                    for (auto const& r : supportedRates()) rates.push_back(nmos::rational{r.num, r.den});
+                    set[U("urn:x-nmos:cap:format:grain_rate")] = nmos::make_caps_rational_constraint(rates);
                     set[U("urn:x-nmos:cap:format:frame_width")] = nmos::make_caps_integer_constraint({std::int64_t{1920}});
                     set[U("urn:x-nmos:cap:format:frame_height")] = nmos::make_caps_integer_constraint({std::int64_t{1080}});
                     set[U("urn:x-nmos:cap:format:interlace_mode")] = nmos::make_caps_string_constraint({nmos::interlace_modes::progressive.name});
@@ -385,7 +387,7 @@ void NmosNode::start(std::string const& flowId, std::string const& domainId)
 
                     nodeModel.notify();
                     lock.unlock();
-                    applyFlow(nodeModel, ids, impl_->flowId, impl_->domainId);
+                    applyFlow(nodeModel, ids, impl_->flowId, impl_->domainId, nmos::rational{config.outputRateNum, config.outputRateDen});
                     {
                         std::lock_guard readyLock{impl_->readyMu};
                         impl_->modelReady = true;

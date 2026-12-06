@@ -1,5 +1,6 @@
 #include "config/config.hpp"
 
+#include "engine/formats.hpp"
 #include "nmos/ids.hpp"
 #include "util/jsonutil.hpp"
 #include "util/uuid.hpp"
@@ -17,7 +18,7 @@ namespace {
 
 const std::vector<SettingDef> kSchema = {
     {"FRC_MODE", "motion", Apply::Live},
-    {"FRC_OUTPUT_RATE", "50", Apply::Flow},
+    {"FRC_OUTPUT_RATE", "50", Apply::Restart},
     {"FRC_DELAY_MS", "50", Apply::Restart},
     {"FRC_SNAP", "0.02", Apply::Live},
     {"FRC_ZERO_BONUS", "1.5", Apply::Live},
@@ -137,7 +138,12 @@ Config loadConfig(const std::map<std::string, std::string>& env, const std::map<
     };
     Config c;
     c.mode = oneOf("FRC_MODE", get("FRC_MODE"), {"motion", "blend", "nearest"});
-    oneOf("FRC_OUTPUT_RATE", get("FRC_OUTPUT_RATE"), {"50"});   // 1.0: 50 only (§1.1)
+    {
+        const auto rate = parseRate(get("FRC_OUTPUT_RATE"));
+        if (!rate) throw ConfigError("FRC_OUTPUT_RATE must be one of 23.98, 24, 25, 29.97, 30, 50, 59.94, 60 (or a fraction such as 60000/1001), got '" + get("FRC_OUTPUT_RATE") + "'");
+        c.outputRateNum = (int)rate->num;
+        c.outputRateDen = (int)rate->den;
+    }
     c.delayMs = (int)toInt("FRC_DELAY_MS", get("FRC_DELAY_MS"), 40, 200);
     c.snap = toDouble("FRC_SNAP", get("FRC_SNAP"), 0.0, 0.25);
     c.zeroBonus = toDouble("FRC_ZERO_BONUS", get("FRC_ZERO_BONUS"), 0.0, 10.0);

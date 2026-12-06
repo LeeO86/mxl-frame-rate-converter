@@ -1,8 +1,10 @@
 // mxl-frc-labtool: lab helpers for the M2 check (IMPLEMENTATION_PLAN.md).
-//   feed DOMAIN_DIR FLOW_ID [clip.yuv | --synthetic] [--seconds S]
-//        writes a 1080p59.94 v210 flow at TAI pace; a raw yuv422p10le clip loops
+//   feed DOMAIN_DIR FLOW_ID [clip.yuv | --synthetic] [--seconds S] [--rate R]
+//        writes a 1080p v210 flow at TAI pace (R: 59.94 by default, any supported rate); a raw
+//        yuv422p10le clip loops
 //   grab DOMAIN_DIR FLOW_ID COUNT OUT.v210
 //        writes COUNT consecutive grains from the head of a flow into one file, prints their indexes
+#include "engine/formats.hpp"
 #include "engine/v210.hpp"
 #include "synthetic.hpp"
 
@@ -25,21 +27,21 @@ constexpr int W = 1920, H = 1080;
 std::sig_atomic_t volatile gStop = 0;
 
 int usage() {
-    std::fputs("usage: mxl-frc-labtool feed DOMAIN_DIR FLOW_ID (clip.yuv | --synthetic) [--seconds S]\n"
+    std::fputs("usage: mxl-frc-labtool feed DOMAIN_DIR FLOW_ID (clip.yuv | --synthetic) [--seconds S] [--rate R]\n"
                "       mxl-frc-labtool grab DOMAIN_DIR FLOW_ID COUNT OUT.v210\n", stderr);
     return 2;
 }
 
-std::string flowDef(const std::string& id) {
+std::string flowDef(const std::string& id, frc::Rate rate) {
     const std::string w = std::to_string(W), h = std::to_string(H), cw = std::to_string(W / 2);
     return "{\"id\":\"" + id + "\",\"format\":\"urn:x-nmos:format:video\",\"label\":\"FRC Lab Feed\",\"description\":\"lab feed\",\"tags\":{\"urn:x-nmos:tag:grouphint/v1.0\":[\"FRC Lab Feed:Video\"]},"
-           "\"parents\":[],\"media_type\":\"video/v210\",\"grain_rate\":{\"numerator\":60000,\"denominator\":1001},\"frame_width\":" + w +
+           "\"parents\":[],\"media_type\":\"video/v210\",\"grain_rate\":{\"numerator\":" + std::to_string(rate.num) + ",\"denominator\":" + std::to_string(rate.den) + "},\"frame_width\":" + w +
            ",\"frame_height\":" + h + ",\"interlace_mode\":\"progressive\",\"colorspace\":\"BT709\",\"transfer_characteristic\":\"SDR\","
            "\"components\":[{\"name\":\"Y\",\"width\":" + w + ",\"height\":" + h + ",\"bit_depth\":10},{\"name\":\"Cb\",\"width\":" + cw +
            ",\"height\":" + h + ",\"bit_depth\":10},{\"name\":\"Cr\",\"width\":" + cw + ",\"height\":" + h + ",\"bit_depth\":10}]}";
 }
 
-int feed(const std::string& domain, const std::string& flowId, const std::string& clip, double seconds) {
+int feed(const std::string& domain, const std::string& flowId, const std::string& clip, double seconds, frc::Rate frameRate) {
     std::filesystem::create_directories(domain);
     if (!std::filesystem::exists(domain + "/domain_def.json"))
         std::ofstream(domain + "/domain_def.json") << "{\"id\":\"0f6e9b62-6c1e-4f7e-9a51-6d1b0a9e7f01\",\"label\":\"frc lab feed\",\"tags\":{}}\n";
@@ -68,13 +70,13 @@ int feed(const std::string& domain, const std::string& flowId, const std::string
     mxlInstance inst = mxlCreateInstance(domain.c_str(), nullptr);
     mxlFlowWriter writer = nullptr;
     mxlFlowConfigInfo fc{};
-    if (!inst || mxlCreateFlowWriter(inst, flowDef(flowId).c_str(), "{\"maxCommitBatchSizeHint\":1}", &writer, &fc, nullptr) != MXL_STATUS_OK) {
+    if (!inst || mxlCreateFlowWriter(inst, flowDef(flowId, frameRate).c_str(), "{\"maxCommitBatchSizeHint\":1}", &writer, &fc, nullptr) != MXL_STATUS_OK) {
         std::fputs("cannot create the flow\n", stderr);
         return 1;
     }
     std::printf("feeding %zu pictures as flow %s in %s\n", pics.size(), flowId.c_str(), domain.c_str());
     std::fflush(stdout);
-    const mxlRational rate{60000, 1001};
+    const mxlRational rate{frameRate.num, frameRate.den};
     uint64_t index = mxlGetCurrentIndex(&rate) + 1;
     const uint64_t end = seconds > 0 ? mxlGetTime() + (uint64_t)(seconds * 1e9) : UINT64_MAX;
     while (!gStop && mxlGetTime() < end) {
@@ -125,8 +127,17 @@ int main(int argc, char** argv) {
     std::signal(SIGTERM, [](int) { gStop = 1; });
     if (argc >= 5 && std::string(argv[1]) == "feed") {
         double seconds = 0;
-        if (argc >= 7 && std::string(argv[5]) == "--seconds") seconds = std::atof(argv[6]);
-        return feed(argv[2], argv[3], argv[4], seconds);
+        frc::Rate rate{60000, 1001};
+        for (int i = 5; i + 1 < argc; i += 2) {
+            const std::string opt = argv[i];
+            if (opt == "--seconds") seconds = std::atof(argv[i + 1]);
+            else if (opt == "--rate") {
+                auto r = frc::parseRate(argv[i + 1]);
+                if (!r) return usage();
+                rate = *r;
+            } else return usage();
+        }
+        return feed(argv[2], argv[3], argv[4], seconds, rate);
     }
     if (argc == 6 && std::string(argv[1]) == "grab") return grab(argv[2], argv[3], std::atoi(argv[4]), argv[5]);
     return usage();

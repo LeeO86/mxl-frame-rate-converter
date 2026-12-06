@@ -24,6 +24,7 @@ configure_file(src/version.hpp.in ${CMAKE_CURRENT_BINARY_DIR}/generated/version.
 # unit tests run anywhere.
 add_library(frc-core STATIC
     src/engine/timing.cpp
+    src/engine/formats.cpp
     src/engine/v210.cpp
     src/config/config.cpp
     src/config/store.cpp

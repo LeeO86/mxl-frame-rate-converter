@@ -42,6 +42,7 @@ struct ConverterView {
 
 struct OutputView {
     std::string domainId, flowId;
+    std::string format;   // "1080p50"
     bool writing = false;
     std::uint64_t frames = 0, late = 0, repeated = 0;
 };

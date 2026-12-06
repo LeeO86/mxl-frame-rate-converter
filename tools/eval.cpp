@@ -1,6 +1,8 @@
 // mxl-frc-eval: quality and speed of the engine (SPECIFICATION §4.7).
 // Drops every second picture of a 59.94p (or 60p) clip, rebuilds it at alpha 0.5 from its two
-// neighbours and compares it with the real one. The motion is twice the real 59.94 → 50 case.
+// neighbours and compares it with the real one. The motion is twice the real 59.94 → 50 case, the
+// same as 29.97 → 59.94. --step N keeps every Nth picture and rebuilds the N − 1 between them at
+// alpha 1/N … (N−1)/N (step 3 from 60p: the frame steps of 20p, slower than 25p).
 //
 //   mxl-frc-eval [options] clip.yuv     raw yuv422p10le
 //   mxl-frc-eval [options] --synthetic  built-in moving scene
@@ -24,7 +26,7 @@ struct Pic {
 void usage() {
     std::puts("usage: mxl-frc-eval [--frames N] [--width W] [--height H] [--zero-bonus F] [--device D]\n"
               "                    [--propagate N] [--smooth F] [--smooth-cap PX] [--cons F] [--cons-cap PX]\n"
-              "                    [--dump T DIR] [--verbose] (clip.yuv | --synthetic)\n"
+              "                    [--step N] [--coarse-range PX] [--dump T DIR] [--verbose] (clip.yuv | --synthetic)\n"
               "  clip.yuv: raw yuv422p10le (ffmpeg -pix_fmt yuv422p10le -f rawvideo)\n"
               "  --dump T DIR: write the original, blend and motion pictures of test T as raw files");
 }
@@ -51,7 +53,7 @@ void writePic(const std::string& path, const Pic& p) {
 int main(int argc, char** argv) {
     int frames = 41, w = 1920, h = 1080, device = 0, dumpT = -1;
     float zeroBonus = 1.5f, smooth = 5.f, smoothCap = 8.f, cons = 0.15f, consCap = 64.f;
-    int propagate = 2;
+    int propagate = 2, step = 2, coarseRange = 8;
     bool synthetic = false, verbose = false;
     std::string clip, dumpDir;
     for (int i = 1; i < argc; ++i) {
@@ -70,6 +72,8 @@ int main(int argc, char** argv) {
         else if (a == "--cons") cons = (float)std::atof(next());
         else if (a == "--cons-cap") consCap = (float)std::atof(next());
         else if (a == "--device") device = std::atoi(next());
+        else if (a == "--step") step = std::max(2, std::atoi(next()));
+        else if (a == "--coarse-range") coarseRange = std::atoi(next());
         else if (a == "--dump") { dumpT = std::atoi(next()); dumpDir = next(); }
         else if (a == "--synthetic") synthetic = true;
         else if (a == "--verbose") verbose = true;
@@ -85,7 +89,7 @@ int main(int argc, char** argv) {
         frc::EngineConfig cfg;
         cfg.width = w; cfg.height = h; cfg.slots = 2; cfg.device = device; cfg.zeroBonus = zeroBonus;
         cfg.propagate = propagate; cfg.smooth = smooth; cfg.smoothCap = smoothCap;
-        cfg.cons = cons; cfg.consCap = consCap;
+        cfg.cons = cons; cfg.consCap = consCap; cfg.coarseRange = coarseRange;
         frc::Engine engine(cfg);
         auto load = [&](int index, Pic& p) {
             if (synthetic) { frc::synth::render(index, w, h, 9.7, p.y, p.cb, p.cr); return true; }
@@ -98,13 +102,15 @@ int main(int argc, char** argv) {
         double sumBlend = 0, sumMotion = 0, worstBlend = 99, worstMotion = 99, sumMs = 0, worstMs = 0;
         frc::StageTimes stages;
         int tests = 0;
-        for (int t = 2; t + 4 < frames; t += 2) {
-            if (!load(t, a) || !load(t + 2, b) || !load(t + 1, gt)) break;
+        for (int t = 2; t + step + 2 < frames; t += step)
+          for (int j = 1; j < step; ++j) {
+            if (!load(t, a) || !load(t + step, b) || !load(t + j, gt)) break;
+            const float alpha = (float)j / (float)step;
             engine.uploadPlanar(0, a.y.data(), a.cb.data(), a.cr.data());
             engine.uploadPlanar(1, b.y.data(), b.cb.data(), b.cr.data());
-            engine.convert(0, 1, 0.5f, frc::Mode::Blend);
+            engine.convert(0, 1, alpha, frc::Mode::Blend);
             engine.downloadPlanar(blend.y.data(), blend.cb.data(), blend.cr.data());
-            engine.convert(0, 1, 0.5f, frc::Mode::Motion);
+            engine.convert(0, 1, alpha, frc::Mode::Motion);
             engine.downloadPlanar(out.y.data(), out.cb.data(), out.cr.data());
             frc::StageTimes st = engine.lastTimes();
             stages.search += st.search; stages.phase += st.phase; stages.assign += st.assign; stages.interp += st.interp;
@@ -112,8 +118,8 @@ int main(int argc, char** argv) {
             sumBlend += pb; sumMotion += pm; sumMs += st.total();
             worstBlend = std::min(worstBlend, pb); worstMotion = std::min(worstMotion, pm);
             worstMs = std::max(worstMs, (double)st.total());
-            if (verbose) std::printf("  t=%3d blend %6.2f motion %6.2f  %.2f ms\n", t, pb, pm, st.total());
-            if (t == dumpT) {
+            if (verbose) std::printf("  t=%3d+%d blend %6.2f motion %6.2f  %.2f ms\n", t, j, pb, pm, st.total());
+            if (t + j - 1 == dumpT) {
                 std::string base = dumpDir + "/dump_" + std::to_string(t);
                 writePic(base + "_gt.yuv", gt);
                 writePic(base + "_blend.yuv", blend);
