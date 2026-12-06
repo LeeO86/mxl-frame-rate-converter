@@ -5,6 +5,8 @@
 - Any pair of the progressive rates 23.98, 24, 25, 29.97, 30, 50, 59.94 and 60: the input rate comes from the flow, `FRC_OUTPUT_RATE` sets the output rate (restart; a new output flow). The delay is rounded up to whole output pictures, so pictures that fall on an input picture are exact copies (25 → 50 copies every second one, 50 → 25 only drops). NMOS receiver caps list all rates; the status page shows the formats and sets the output rate.
 - `mxl-frc-eval --step N` (rebuild N − 1 of N pictures) and `--coarse-range`; `mxl-frc-labtool feed --rate`.
 - Interlaced input (1080i50, 1080i59.94, top or bottom field first): every field becomes a full picture with a motion-adaptive deinterlacer on the GPU (1.2 ms per field on an A16), then the rate conversion runs at the field rate. The delay grows by two fields. Without a GPU: line average on the CPU. NMOS receiver caps for 1080i; status `deinterlace`, metric `fields_deinterlaced_total`. `mxl-frc-eval --deinterlace`, `mxl-frc-labtool feed --interlaced tff|bff`.
+- Status `converter.conversion` (e.g. `1080i59.94 → 1080p50`), metric `conversion{input,output,deinterlace}`, a `conversion` log line when an input opens.
+- README rewritten to the level of the sibling functions: how it works, delays per case, settings, inputs and output, ports, exit codes, API, metrics, platform and Kubernetes hints, demo, build and test, limitations.
 
 ## 0.1.0 (2026-11-29, test release)
 

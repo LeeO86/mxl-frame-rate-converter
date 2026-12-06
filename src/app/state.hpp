@@ -37,6 +37,7 @@ struct ConverterView {
     std::string gpu;                        // device name, empty without one
     int delayMs = 0;
     std::string deinterlace;                // interlaced input: motion_adaptive (GPU) or line_average (CPU); else empty
+    std::string conversion;                 // "1080i59.94 → 1080p50" once an input is open
     double lastMs = 0, avgMs = 0, maxMs = 0;   // per output picture, wall time
     std::uint64_t interpolated = 0, copied = 0, fallbackLate = 0, pairsMissing = 0, deinterlaced = 0;
 };

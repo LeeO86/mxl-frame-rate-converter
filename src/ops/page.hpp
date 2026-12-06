@@ -27,6 +27,7 @@ table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;bord
 <dt>Label</dt><dd id="in_label"></dd><dt>Format</dt><dd id="in_format"></dd>
 <dt>Grains</dt><dd id="in_grains"></dd><dt>Age of newest</dt><dd id="in_lat"></dd><dt>Flow</dt><dd id="in_flow"></dd></dl></section>
 <section><h2>Converter</h2><dl>
+<dt>Conversion</dt><dd id="conv"></dd>
 <dt>Mode</dt><dd><select id="mode"><option>motion</option><option>blend</option><option>nearest</option></select> <span id="eff"></span></dd>
 <dt>GPU</dt><dd id="gpu"></dd><dt>Delay</dt><dd id="delay"></dd><dt>Deinterlace</dt><dd id="deint"></dd>
 <dt>ms per picture</dt><dd id="ms"></dd><dt>Interpolated</dt><dd id="interp"></dd><dt>Copied</dt><dd id="copied"></dd>
@@ -50,7 +51,7 @@ async function poll(){
   set('in_reason',i.reason);set('in_label',i.label);set('in_format',i.format);set('in_grains',i.grains+' (resyncs '+i.resyncs+')');
   set('in_lat',i.latency_ms.toFixed(1)+' ms');set('in_flow',i.route.enable?i.route.flow_id:'not routed');
   const c=s.converter;if(document.activeElement!==$('mode'))$('mode').value=c.mode;
-  set('eff',c.mode_effective!==c.mode?'→ '+c.mode_effective+' ('+c.reason+')':'');set('gpu',c.gpu||'none (CPU blend)');set('delay',c.delay_ms+' ms');set('deint',c.deinterlace?c.deinterlace.replace('_',' ')+' ('+c.deinterlaced+' fields)':'— (progressive input)');
+  set('eff',c.mode_effective!==c.mode?'→ '+c.mode_effective+' ('+c.reason+')':'');set('gpu',c.gpu||'none (CPU blend)');set('conv',c.conversion||'—');set('delay',c.delay_ms+' ms');set('deint',c.deinterlace?c.deinterlace.replace('_',' ')+' ('+c.deinterlaced+' fields)':'— (progressive input)');
   set('ms','last '+c.ms_last.toFixed(1)+' · avg '+c.ms_avg.toFixed(1)+' · max '+c.ms_max.toFixed(1));
   set('interp',c.interpolated);set('copied',c.copied);set('late',c.fallback_late);set('missing',c.pairs_missing);
   const o=s.output;set('out_fmt',o.format+' v210');set('out_w',o.writing?'yes':'no');set('out_f',o.frames);set('out_r',o.repeated);set('out_l',o.late);set('out_d',o.domain_id);set('out_fl',o.flow_id);
