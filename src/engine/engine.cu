@@ -432,6 +432,91 @@ __global__ void kBlend(Geo g, Pic A, Pic B, float wb, Plane oy, Plane ocb, Plane
 
 dim3 grid2(int w, int h, dim3 b) { return dim3((w + b.x - 1) / b.x, (h + b.y - 1) / b.y); }
 
+// ------------------------------------------------------------------ deinterlacing (§4.8)
+// A field holds every second line of the picture. The current field's lines are copied; each
+// missing line is built from
+//   S: the lines above and below in the current field, along the edge direction that matches best;
+//   T: the same line in the fields just before and after (they have the other parity);
+// mixed by how much the picture moves there: T where it is still (full detail), S where it moves
+// (no combing). Motion: the difference of the two fields around the line, and of the same-parity
+// fields two fields away against the current field.
+struct FieldRefs {
+    Plane cur, p1, n1, p2, n2;
+    bool hp1, hn1, hp2, hn2;
+};
+
+__device__ __forceinline__ float At(const Plane& p, int x, int y) {
+    x = min(max(x, 0), p.w - 1);
+    y = min(max(y, 0), p.h - 1);
+    return p.d[y * p.pitch + x];
+}
+
+// Raw motion per missing line pixel (luma), stored by missing-line number j (= line in p1/n1).
+__global__ void kFieldMotion(FieldRefs f, int off, float* m, int mw, int mh) {
+    int x = blockIdx.x * blockDim.x + threadIdx.x, j = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= mw || j >= mh) return;
+    const int y = 2 * j + 1 - off;                                // the missing line in the picture
+    const int ja = (y - 1 - off) >> 1, jb = (y + 1 - off) >> 1;   // lines above and below in cur
+    const float u = At(f.cur, x, ja < 0 ? jb : ja), d = At(f.cur, x, jb >= f.cur.h ? ja : jb);
+    float v = 0.f;
+    if (f.hp1 && f.hn1) v = fabsf(At(f.p1, x, j) - At(f.n1, x, j));
+    if (f.hp2) v = fmaxf(v, 0.5f * (fabsf(At(f.p2, x, ja) - u) + fabsf(At(f.p2, x, jb) - d)));
+    if (f.hn2) v = fmaxf(v, 0.5f * (fabsf(At(f.n2, x, ja) - u) + fabsf(At(f.n2, x, jb) - d)));
+    m[j * mw + x] = v;
+}
+
+// One plane of the picture. sx: picture x per plane x (1 luma, 2 chroma) to read the luma motion.
+__global__ void kDeinterlace(FieldRefs f, int off, const float* m, int mw, int mh, int sx, int radius, float edgeRatio, float edgeMin,
+                             float lo, float hi, int mode, Plane out) {
+    int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= out.w || y >= out.h) return;
+    if (((y - off) & 1) == 0) {   // a line of the current field
+        out.d[y * out.pitch + x] = At(f.cur, x, (y - off) >> 1);
+        return;
+    }
+    int ja = (y - 1 - off) >> 1, jb = (y + 1 - off) >> 1;
+    if (ja < 0) ja = jb;
+    if (jb >= f.cur.h) jb = ja;
+    // S: the best edge direction over a 3-pixel window; a slant must beat the vertical clearly.
+    float sv = 0.5f * (At(f.cur, x, ja) + At(f.cur, x, jb));
+    if (mode != 2) {   // not Bob
+        auto cost = [&](int s) {
+            float c = 0.f;
+            for (int i = -1; i <= 1; ++i) c += fabsf(At(f.cur, x + s + i, ja) - At(f.cur, x - s + i, jb));
+            return c;
+        };
+        const float c0 = cost(0);
+        float best = edgeRatio * c0;
+        int bs = 0;
+        if (c0 >= edgeMin)
+            for (int dd = 1; dd <= radius; ++dd)
+                for (int sgn = -1; sgn <= 1; sgn += 2) {
+                    const int s = sgn * dd;
+                    const float c = cost(s) + 4.f * dd;
+                    if (c < best) { best = c; bs = s; }
+                }
+        // Guard: the result stays between the pixels just above and below, so a wrong slant on
+        // fine texture cannot invent a value (it falls back towards the line average).
+        const float u = At(f.cur, x, ja), d = At(f.cur, x, jb);
+        sv = fminf(fmaxf(0.5f * (At(f.cur, x + bs, ja) + At(f.cur, x - bs, jb)), fminf(u, d)), fmaxf(u, d));
+    }
+    if (mode != 0 || !f.hp1 || !f.hn1) {   // spatial only
+        out.d[y * out.pitch + x] = sv;
+        return;
+    }
+    const int j = (y - 1 + off) >> 1;   // the line in p1 and n1
+    const float tv = 0.5f * (At(f.p1, x, j) + At(f.n1, x, j));
+    // Motion: the largest raw value around (3 lines × 3 luma pixels, more for chroma).
+    float mv = 0.f;
+    const int lx = x * sx;
+    for (int dj = -1; dj <= 1; ++dj) {
+        const int jj = min(max(j + dj, 0), mh - 1);
+        for (int dx = -1; dx <= sx; ++dx) mv = fmaxf(mv, m[jj * mw + min(max(lx + dx, 0), mw - 1)]);
+    }
+    const float w = fminf(fmaxf((mv - lo) / (hi - lo), 0.f), 1.f);
+    out.d[y * out.pitch + x] = tv + w * (sv - tv);
+}
+
 }  // namespace
 
 struct Engine::Impl {
@@ -439,6 +524,9 @@ struct Engine::Impl {
     Geo g{};
     cudaStream_t st = nullptr;
     std::vector<Pic> slots;
+    std::vector<Pic> fields;      // input fields (height / 2), interlaced input only
+    float* motion = nullptr;      // raw motion per missing-line pixel (§4.8)
+    cudaEvent_t dev[2] = {};      // deinterlace timing
     Plane oy, ocb, ocr;
     int lw[LV], lh[LV];
     V2* field[LV] = {};
@@ -453,6 +541,9 @@ struct Engine::Impl {
 
     void checkSlot(int s) const {
         if (s < 0 || s >= (int)slots.size()) throw std::out_of_range("engine slot " + std::to_string(s));
+    }
+    void checkField(int s) const {
+        if (s < 0 || s >= (int)fields.size()) throw std::out_of_range("engine field slot " + std::to_string(s));
     }
     void buildPyramid(Pic& p) {
         dim3 b(16, 16);
@@ -483,6 +574,11 @@ Engine::Engine(const EngineConfig& cfg) : d_(std::make_unique<Impl>()) {
         p.pyr[0] = p.y;
         for (int l = 1; l < LV; ++l) p.pyr[l] = makePlane(g.w >> l, (g.h + (1 << l) - 1) >> l);
     }
+    if (cfg.fieldSlots > 0 && g.h % 2 != 0) throw std::invalid_argument("interlaced pictures need an even height");
+    d.fields.resize(cfg.fieldSlots);
+    for (Pic& f : d.fields) { f.y = makePlane(g.w, g.h / 2); f.cb = makePlane(g.cw, g.h / 2); f.cr = makePlane(g.cw, g.h / 2); }
+    if (cfg.fieldSlots > 0) CK(cudaMalloc(&d.motion, (size_t)g.w * (g.h / 2) * sizeof(float)));
+    for (auto& e : d.dev) CK(cudaEventCreate(&e));
     d.oy = makePlane(g.w, g.h); d.ocb = makePlane(g.cw, g.h); d.ocr = makePlane(g.cw, g.h);
     for (int l = 0; l < LV; ++l) {
         d.lw[l] = (g.w >> l) / BS;
@@ -514,6 +610,9 @@ Engine::~Engine() {
     Impl& d = *d_;
     cudaStreamSynchronize(d.st);
     for (auto& e : d.ev) if (e) cudaEventDestroy(e);
+    for (auto& e : d.dev) if (e) cudaEventDestroy(e);
+    if (d.motion) cudaFree(d.motion);
+    for (Pic& f : d.fields) { freePlane(f.y); freePlane(f.cb); freePlane(f.cr); }
     if (d.planR2C) cufftDestroy(d.planR2C);
     if (d.planC2R) cufftDestroy(d.planC2R);
     for (void* p : {(void*)d.pc, (void*)d.vAssign, (void*)d.vProp, (void*)d.vMedian, (void*)d.prev, (void*)d.tileA, (void*)d.tileB,
@@ -573,6 +672,77 @@ void Engine::uploadPlanar(int slot, const uint16_t* y, const uint16_t* cb, const
     kFromU16<<<grid2(g.cw, g.h, b), b, 0, d.st>>>(s + ny + nc, p.cr);
     CK(cudaGetLastError());
     d.buildPyramid(p);
+}
+
+void Engine::uploadFieldV210(int fslot, const uint8_t* src, size_t stride) {
+    Impl& d = *d_;
+    d.checkField(fslot);
+    const Geo& g = d.g;
+    const int fh = g.h / 2;
+    const size_t ds = v210Stride(g.w);
+    CK(cudaMemcpy2DAsync(d.staging, ds, src, stride, ds, fh, cudaMemcpyHostToDevice, d.st));
+    Pic& f = d.fields[fslot];
+    kUnpackV210<<<dim3((g.w / 6 + 63) / 64, fh), 64, 0, d.st>>>((const uint32_t*)d.staging, ds / 4, g.w, fh, f.y, f.cb, f.cr);
+    CK(cudaGetLastError());
+}
+
+void Engine::uploadFieldPlanar(int fslot, const uint16_t* y, const uint16_t* cb, const uint16_t* cr) {
+    Impl& d = *d_;
+    d.checkField(fslot);
+    const Geo& g = d.g;
+    const int fh = g.h / 2;
+    const size_t ny = (size_t)g.w * fh, nc = (size_t)g.cw * fh;
+    uint16_t* s = (uint16_t*)d.staging;
+    CK(cudaMemcpyAsync(s, y, ny * 2, cudaMemcpyHostToDevice, d.st));
+    CK(cudaMemcpyAsync(s + ny, cb, nc * 2, cudaMemcpyHostToDevice, d.st));
+    CK(cudaMemcpyAsync(s + ny + nc, cr, nc * 2, cudaMemcpyHostToDevice, d.st));
+    Pic& f = d.fields[fslot];
+    dim3 b(32, 8);
+    kFromU16<<<grid2(g.w, fh, b), b, 0, d.st>>>(s, f.y);
+    kFromU16<<<grid2(g.cw, fh, b), b, 0, d.st>>>(s + ny, f.cb);
+    kFromU16<<<grid2(g.cw, fh, b), b, 0, d.st>>>(s + ny + nc, f.cr);
+    CK(cudaGetLastError());
+}
+
+void Engine::deinterlace(int dst, int cur, bool top, int prev1, int next1, int prev2, int next2, Deinterlace mode) {
+    Impl& d = *d_;
+    d.checkSlot(dst);
+    d.checkField(cur);
+    for (int f : {prev1, next1, prev2, next2})
+        if (f != -1) d.checkField(f);
+    const Geo& g = d.g;
+    const int off = top ? 0 : 1, mw = g.w, mh = g.h / 2;
+    auto refs = [&](Plane Pic::*plane) {
+        FieldRefs r{};
+        r.cur = d.fields[cur].*plane;
+        r.hp1 = prev1 >= 0; r.hn1 = next1 >= 0; r.hp2 = prev2 >= 0; r.hn2 = next2 >= 0;
+        r.p1 = r.hp1 ? d.fields[prev1].*plane : r.cur;
+        r.n1 = r.hn1 ? d.fields[next1].*plane : r.cur;
+        r.p2 = r.hp2 ? d.fields[prev2].*plane : r.cur;
+        r.n2 = r.hn2 ? d.fields[next2].*plane : r.cur;
+        return r;
+    };
+    const int m = mode == Deinterlace::Adaptive ? 0 : mode == Deinterlace::Edge ? 1 : 2;
+    Pic& out = d.slots[dst];
+    dim3 b16(16, 16);
+    CK(cudaEventRecord(d.dev[0], d.st));
+    if (m == 0) kFieldMotion<<<grid2(mw, mh, b16), b16, 0, d.st>>>(refs(&Pic::y), off, d.motion, mw, mh);
+    kDeinterlace<<<grid2(g.w, g.h, b16), b16, 0, d.st>>>(refs(&Pic::y), off, d.motion, mw, mh, 1, d.cfg.edgeRadius, d.cfg.edgeRatio, d.cfg.edgeMin, d.cfg.motionLo,
+                                                          d.cfg.motionHi, m, out.y);
+    const int cr = std::max(1, d.cfg.edgeRadius / 2);
+    kDeinterlace<<<grid2(g.cw, g.h, b16), b16, 0, d.st>>>(refs(&Pic::cb), off, d.motion, mw, mh, 2, cr, d.cfg.edgeRatio, d.cfg.edgeMin, d.cfg.motionLo, d.cfg.motionHi, m, out.cb);
+    kDeinterlace<<<grid2(g.cw, g.h, b16), b16, 0, d.st>>>(refs(&Pic::cr), off, d.motion, mw, mh, 2, cr, d.cfg.edgeRatio, d.cfg.edgeMin, d.cfg.motionLo, d.cfg.motionHi, m, out.cr);
+    CK(cudaEventRecord(d.dev[1], d.st));
+    CK(cudaGetLastError());
+    d.buildPyramid(out);
+}
+
+float Engine::lastDeinterlaceMs() const {
+    const Impl& d = *d_;
+    float ms = 0.f;
+    CK(cudaEventSynchronize(d.dev[1]));
+    CK(cudaEventElapsedTime(&ms, d.dev[0], d.dev[1]));
+    return ms;
 }
 
 void Engine::convert(int a, int b, float alpha, Mode mode) {

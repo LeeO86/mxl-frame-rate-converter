@@ -31,6 +31,7 @@ namespace {
 constexpr int kW = 1920, kH = 1080;                 // the raster (§1)
 constexpr int kOutbox = 4;                          // converted pictures waiting for the writer
 constexpr int kGpuSlots = 3;                        // input pictures kept on the GPU: A, B and the next one (§2.2)
+constexpr int kFieldSlots = 8;                      // interlaced input: fields kept on the GPU (§4.8): A−2 … B+2 and one more
 const size_t kStride = v210Stride(kW);
 const size_t kBytes = kStride * kH;
 
@@ -45,8 +46,14 @@ std::string readFlowDef(mxlInstance instance, const std::string& flowId) {
     return buf;
 }
 
+// Interlaced input (§4.8): MXL stores one field per grain, at twice the frame rate.
+struct InputFormat {
+    bool interlaced = false;
+    bool tff = true;   // the first field of a frame (even grain index) is the top field
+};
+
 // Empty when the converter takes the flow (§5), else why not.
-std::string formatProblem(const std::string& flowDef, const mxlFlowInfo& info, std::string& label) {
+std::string formatProblem(const std::string& flowDef, const mxlFlowInfo& info, std::string& label, InputFormat& fmt) {
     std::string error;
     auto root = json::parse(flowDef, error);
     if (!error.empty() || !root.is<picojson::object>()) return "flow_def unreadable";
@@ -60,9 +67,13 @@ std::string formatProblem(const std::string& flowDef, const mxlFlowInfo& info, s
     if (media != "video/v210") return "media_type " + (media.empty() ? std::string("missing") : media);
     if (num("frame_width") != kW || num("frame_height") != kH)
         return "raster " + std::to_string(num("frame_width")) + "x" + std::to_string(num("frame_height"));
-    if (json::fieldString(root, "interlace_mode").value_or("progressive") != "progressive") return "interlaced";
-    const auto& r = info.config.common.grainRate;
-    if (!isSupportedRate(Rate{r.numerator, r.denominator}))
+    const std::string mode = json::fieldString(root, "interlace_mode").value_or("progressive");
+    if (mode != "progressive" && mode != "interlaced_tff" && mode != "interlaced_bff") return "interlace_mode " + mode;
+    fmt.interlaced = mode != "progressive";
+    fmt.tff = mode != "interlaced_bff";
+    const auto& r = info.config.common.grainRate;   // fields per second for an interlaced flow
+    const Rate rate{r.numerator, r.denominator};
+    if (fmt.interlaced ? !(sameRate(rate, Rate{50, 1}) || sameRate(rate, Rate{60000, 1001})) : !isSupportedRate(rate))
         return "grain_rate " + std::to_string(r.numerator) + "/" + std::to_string(r.denominator);
     return {};
 }
@@ -89,7 +100,7 @@ struct Pipeline::Impl {
     NmosIds ids;
     Rate out;                // output picture rate (FRC_OUTPUT_RATE)
     mxlRational outRate;
-    int64_t delayPics;       // D in whole output pictures (§2.1)
+    int64_t delayPics;       // D in whole output pictures (§2.1), progressive input
     std::string domainId;
     bool createdDomain = false;
     std::atomic<bool> run{false};
@@ -118,7 +129,8 @@ struct Pipeline::Impl {
         for (auto& o : outbox) o.pic.resize(kBytes);
         // Counters start at 0 so /metrics shows them before the first event.
         for (const char* name : {"input_grains_total", "input_resyncs_total", "pairs_estimated_total", "pairs_missing_total", "frames_interpolated_total",
-                                 "frames_copied_total", "output_frames_total", "output_frames_late_total", "output_frames_repeated_total"})
+                                 "frames_copied_total", "fields_deinterlaced_total", "output_frames_total", "output_frames_late_total",
+                                 "output_frames_repeated_total"})
             metrics.inc(name, {}, 0);
         metrics.inc("frames_fallback_total", {{"reason", "late"}}, 0);
     }
@@ -166,6 +178,7 @@ struct Pipeline::Impl {
             try {
                 EngineConfig ec;
                 ec.width = kW; ec.height = kH; ec.slots = kGpuSlots; ec.device = cfg.gpu; ec.zeroBonus = (float)cfg.zeroBonus;
+                ec.fieldSlots = kFieldSlots;
                 engine = std::make_unique<Engine>(ec);
                 cv.gpu = gpuName;
             } catch (const std::exception& e) {
@@ -178,6 +191,7 @@ struct Pipeline::Impl {
 
         struct GpuSlot { int64_t idx = -1; uint64_t used = 0; };
         std::array<GpuSlot, kGpuSlots> slots;
+        std::array<GpuSlot, kFieldSlots> fieldSlots;
         uint64_t useClock = 0;
 
         mxlInstance instance = nullptr;
@@ -194,9 +208,13 @@ struct Pipeline::Impl {
         int64_t nextN = -1;
         double ewmaMotionMs = 15.0;
         float zeroBonus = (float)cfg.zeroBonus;
-        const int64_t delayNs = picturesToNs(delayPics, out);
-        Rate src{60000, 1001};          // the input picture rate, from the flow when it opens
+        int64_t dPics = delayPics;     // the delay in output pictures; longer for interlaced input
+        int64_t delayNs = picturesToNs(dPics, out);
+        Rate src{60000, 1001};          // the input picture rate (fields per second if interlaced), from the flow when it opens
         mxlRational srcRate = toMxl(src);
+        InputFormat fmt;
+        size_t grainBytes = kBytes;     // a frame, or a field (half the rows)
+        std::vector<uint8_t> cpuA(kBytes), cpuB(kBytes);   // CPU path: fields made into frames
 
         auto closeReader = [&] {
             if (reader) mxlReleaseFlowReader(instance, reader);
@@ -204,6 +222,7 @@ struct Pipeline::Impl {
             problem.clear();
             lastHead = MXL_UNDEFINED_INDEX;
             for (auto& s : slots) s = GpuSlot{};
+            for (auto& s : fieldSlots) s = GpuSlot{};
         };
         auto closeAll = [&] {
             closeReader();
@@ -273,12 +292,20 @@ struct Pipeline::Impl {
                 mxlFlowInfo info{};
                 if (mxlFlowReaderGetInfo(reader, &info) != MXL_STATUS_OK) { closeReader(); toWaiting("flow_not_found"); continue; }
                 grainCount = info.config.discrete.grainCount;
-                problem = formatProblem(readFlowDef(instance, route.flowId), info, in.label);
+                fmt = InputFormat{};
+                problem = formatProblem(readFlowDef(instance, route.flowId), info, in.label, fmt);
                 if (problem.empty()) {
                     src = Rate{info.config.common.grainRate.numerator, info.config.common.grainRate.denominator};
                     srcRate = toMxl(src);
+                    grainBytes = fmt.interlaced ? kStride * (kH / 2) : kBytes;
+                    // Interlaced: the deinterlacer needs the two fields after B as well (§4.8).
+                    dPics = delayPictures((int64_t)cfg.delayMs * 1000000 + (fmt.interlaced ? 2 * picturesToNs(1, src) : 0), out);
+                    delayNs = picturesToNs(dPics, out);
+                    cv.delayMs = (int)((delayNs + 500000) / 1000000);
+                    cv.deinterlace = !fmt.interlaced ? "" : engine ? "motion_adaptive" : "line_average";
+                    metrics.set("delay_seconds", {}, delayNs / 1e9);
                 }
-                in.format = problem.empty() ? formatName(kH, src, false) : "";
+                in.format = problem.empty() ? formatName(kH, src, fmt.interlaced) : "";
                 backoff = 250;
                 logInfo("input_opened", {{"flow", route.flowId}, {"label", in.label}, {"problem", problem}, {"grains", std::to_string(grainCount)}});
             }
@@ -327,7 +354,7 @@ struct Pipeline::Impl {
                 mxlSleepUntil(toutNs(n - kOutbox + 1));
                 continue;
             }
-            const Phase ph = phaseFor(n - delayPics, src, out, 0);
+            const Phase ph = phaseFor(n - dPics, src, out, 0);
             const uint64_t deadline = toutNs(n) - 1000000;   // the writer copies it at tout(n)
             const uint64_t ia = (uint64_t)ph.a, ib = ia + 1;
 
@@ -349,7 +376,7 @@ struct Pipeline::Impl {
                     mxlGrainInfo g{};
                     uint8_t* p = nullptr;
                     const mxlStatus st = mxlFlowReaderGetGrain(reader, idx, timeout, &g, &p);
-                    if (st == MXL_STATUS_OK && p && g.index == idx && !(g.flags & MXL_GRAIN_FLAG_INVALID) && g.grainSize >= kBytes) {
+                    if (st == MXL_STATUS_OK && p && g.index == idx && !(g.flags & MXL_GRAIN_FLAG_INVALID) && g.grainSize >= grainBytes) {
                         if (g.validSlices >= g.totalSlices) { *payload = p; return true; }
                         if (timeout == 0) return false;   // still being written
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -364,6 +391,22 @@ struct Pipeline::Impl {
                 mxlFlowRuntimeInfo r{};
                 return grainCount == 0 || mxlFlowReaderGetRuntimeInfo(reader, &r) != MXL_STATUS_OK || r.headIndex + 1 >= idx + grainCount;
             };
+            // Interlaced: a field on the GPU (fetched and uploaded once), or -1 when it is not there.
+            auto fieldSlot = [&](uint64_t idx, const uint8_t* payload) -> int {
+                for (int i = 0; i < kFieldSlots; ++i)
+                    if (fieldSlots[i].idx == (int64_t)idx) { fieldSlots[i].used = ++useClock; return i; }
+                uint8_t* p = nullptr;
+                if (payload) p = const_cast<uint8_t*>(payload);   // the grain from fetch(), read only
+                else if (!fetch(idx, &p)) return -1;
+                int s = 0;
+                for (int i = 1; i < kFieldSlots; ++i)
+                    if (fieldSlots[i].used < fieldSlots[s].used) s = i;
+                fieldSlots[s] = GpuSlot{-1, 0};
+                engine->uploadFieldV210(s, p, kStride);
+                if (torn(idx)) return -1;
+                fieldSlots[s] = GpuSlot{(int64_t)idx, ++useClock};
+                return s;
+            };
             auto gpuSlot = [&](uint64_t idx, const uint8_t* payload) -> int {
                 for (int i = 0; i < kGpuSlots; ++i)
                     if (slots[i].idx == (int64_t)idx) { slots[i].used = ++useClock; return i; }
@@ -371,8 +414,21 @@ struct Pipeline::Impl {
                 for (int i = 1; i < kGpuSlots; ++i)
                     if (slots[i].used < slots[s].used) s = i;
                 slots[s] = GpuSlot{-1, 0};
-                engine->uploadV210(s, payload, kStride);
-                if (torn(idx)) return -1;
+                if (fmt.interlaced) {
+                    // The full picture at the time of field idx, from the fields idx−2 … idx+2 (§4.8).
+                    const int cur = fieldSlot(idx, payload);
+                    if (cur < 0) return -1;
+                    int f[4];   // idx−1, idx+1, idx−2, idx+2
+                    const int64_t d[4] = {-1, 1, -2, 2};
+                    for (int k = 0; k < 4; ++k) f[k] = (int64_t)idx + d[k] < 0 ? -1 : fieldSlot(idx + d[k], nullptr);
+                    const bool top = (idx % 2 == 0) == fmt.tff;
+                    engine->deinterlace(s, cur, top, f[0], f[1], f[2], f[3], Deinterlace::Adaptive);
+                    cv.deinterlaced++;
+                    metrics.inc("fields_deinterlaced_total", {});
+                } else {
+                    engine->uploadV210(s, payload, kStride);
+                    if (torn(idx)) return -1;
+                }
                 slots[s] = GpuSlot{(int64_t)idx, ++useClock};
                 return s;
             };
@@ -419,6 +475,16 @@ struct Pipeline::Impl {
                 } else {
                     const uint8_t* a = pa ? pa : pb;
                     const uint8_t* b = pb ? pb : pa;
+                    if (fmt.interlaced) {
+                        // Without a GPU: each field to a picture by line average, then the blend.
+                        const uint64_t i0 = pa ? ia : ib, i1 = pb ? ib : ia;
+                        v210FieldToFrame(a, (i0 % 2 == 0) == fmt.tff, kW, cpuA.data(), kStride, kH);
+                        v210FieldToFrame(b, (i1 % 2 == 0) == fmt.tff, kW, cpuB.data(), kStride, kH);
+                        a = cpuA.data();
+                        b = cpuB.data();
+                        cv.deinterlaced += (pa != nullptr) + (pb != nullptr);
+                        metrics.inc("fields_deinterlaced_total", {}, (double)((pa != nullptr) + (pb != nullptr)));
+                    }
                     v210Blend(a, b, alpha, out.pic.data(), kStride, kH);   // alpha 0 or 1 copies
                     ok = !((pa && torn(ia)) || (pb && torn(ib)));
                 }

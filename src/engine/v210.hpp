@@ -23,5 +23,8 @@ namespace frc {
 void v210Black(uint8_t* dst, size_t stride, int height);
 // (1 - wb) · a + wb · b, sample by sample, rounded; the CPU path of blend and nearest (§4.6).
 void v210Blend(const uint8_t* a, const uint8_t* b, float wb, uint8_t* dst, size_t stride, int height);
+// A field (height / 2 rows) to a full picture: its rows in place (top: rows 0, 2, …), each missing
+// row the average of the rows above and below. The CPU path of deinterlacing without a GPU (§4.8).
+void v210FieldToFrame(const uint8_t* field, bool top, int width, uint8_t* dst, size_t stride, int height);
 
 }  // namespace frc

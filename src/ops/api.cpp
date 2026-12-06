@@ -60,7 +60,8 @@ std::string Api::statusJson() const {
       << ",\"latency_ms\":" << num(in.latencyMs) << ",\"route\":{\"enable\":" << boolean(in.route.enable) << ",\"domain_id\":" << quote(in.route.domainId)
       << ",\"flow_id\":" << quote(in.route.flowId) << ",\"sender_id\":" << quote(in.route.senderId) << "}}"
       << ",\"converter\":{\"mode\":" << quote(cv.mode) << ",\"mode_effective\":" << quote(cv.modeEffective) << ",\"reason\":" << quote(cv.reason)
-      << ",\"gpu\":" << quote(cv.gpu) << ",\"delay_ms\":" << cv.delayMs << ",\"ms_last\":" << num(cv.lastMs) << ",\"ms_avg\":" << num(cv.avgMs)
+      << ",\"gpu\":" << quote(cv.gpu) << ",\"delay_ms\":" << cv.delayMs << ",\"deinterlace\":" << quote(cv.deinterlace)
+      << ",\"deinterlaced\":" << cv.deinterlaced << ",\"ms_last\":" << num(cv.lastMs) << ",\"ms_avg\":" << num(cv.avgMs)
       << ",\"ms_max\":" << num(cv.maxMs) << ",\"interpolated\":" << cv.interpolated << ",\"copied\":" << cv.copied
       << ",\"fallback_late\":" << cv.fallbackLate << ",\"pairs_missing\":" << cv.pairsMissing << "}"
       << ",\"output\":{\"domain_id\":" << quote(out.domainId) << ",\"flow_id\":" << quote(out.flowId) << ",\"format\":" << quote(out.format) << ",\"writing\":"

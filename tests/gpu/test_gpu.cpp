@@ -3,6 +3,7 @@
 #include "engine/v210.hpp"
 #include "synthetic.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <random>
 #include <vector>
@@ -69,6 +70,42 @@ int main() {
     engine.convert(0, 1, 0.5f, frc::Mode::Motion);
     engine.downloadPlanar(oy.data(), ocb.data(), ocr.data());
     check(oy == ay && ocb == acb && ocr == acr, "two equal pictures give the same picture, bit-exact");
+
+    // Deinterlacing (§4.8): a still picture split into fields comes back bit-exact (the missing lines
+    // come from the neighbour fields); without neighbours the line average stays close.
+    {
+        frc::EngineConfig dc;
+        dc.slots = 1;
+        dc.fieldSlots = 5;
+        frc::Engine de(dc);
+        frc::synth::render(10, w, h, 0.0, ay, acb, acr);
+        const int fh = h / 2;
+        std::vector<uint16_t> top(w * fh), topc(cw * fh), topr(cw * fh), bot(w * fh), botc(cw * fh), botr(cw * fh);
+        for (int j = 0; j < fh; ++j) {
+            std::copy_n(ay.begin() + (2 * j) * w, w, top.begin() + j * w);
+            std::copy_n(acb.begin() + (2 * j) * cw, cw, topc.begin() + j * cw);
+            std::copy_n(acr.begin() + (2 * j) * cw, cw, topr.begin() + j * cw);
+            std::copy_n(ay.begin() + (2 * j + 1) * w, w, bot.begin() + j * w);
+            std::copy_n(acb.begin() + (2 * j + 1) * cw, cw, botc.begin() + j * cw);
+            std::copy_n(acr.begin() + (2 * j + 1) * cw, cw, botr.begin() + j * cw);
+        }
+        // fields t−2 … t+2 with t a top field: top, bottom, top, bottom, top
+        for (int k = 0; k < 5; ++k) {
+            if (k % 2 == 0) de.uploadFieldPlanar(k, top.data(), topc.data(), topr.data());
+            else de.uploadFieldPlanar(k, bot.data(), botc.data(), botr.data());
+        }
+        de.deinterlace(0, 2, true, 1, 3, 0, 4, frc::Deinterlace::Adaptive);
+        de.convert(0, 0, 0.f, frc::Mode::Nearest);
+        de.downloadPlanar(oy.data(), ocb.data(), ocr.data());
+        check(oy == ay && ocb == acb && ocr == acr, "deinterlace: a still picture comes back bit-exact");
+        std::printf("      deinterlace: %.2f ms\n", de.lastDeinterlaceMs());
+        de.deinterlace(0, 1, false, -1, -1, -1, -1, frc::Deinterlace::Adaptive);   // bottom field alone
+        de.convert(0, 0, 0.f, frc::Mode::Nearest);
+        de.downloadPlanar(oy.data(), ocb.data(), ocr.data());
+        const double p = frc::synth::psnr(oy, ay, w, h);
+        std::printf("      one field alone: %.2f dB\n", p);
+        check(p > 30.0, "deinterlace: one field alone (no neighbours) > 30 dB");
+    }
 
     std::printf("%d failure(s)\n", failures);
     return failures ? 1 : 0;

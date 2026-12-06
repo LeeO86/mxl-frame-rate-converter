@@ -10,6 +10,11 @@ namespace frc {
 
 enum class Mode { Motion, Blend, Nearest };
 
+// How a field becomes a full picture (§4.8). Adaptive: the other fields' lines where the picture
+// is still, lines interpolated along edges where it moves. Bob and Edge: spatial only (line average,
+// edge-directed), for comparison and when the neighbour fields are missing.
+enum class Deinterlace { Adaptive, Edge, Bob };
+
 struct EngineConfig {
     int width = 1920;
     int height = 1080;
@@ -22,6 +27,12 @@ struct EngineConfig {
     float cons = 0.15f;       // weight of the consistency with the forward field, per pixel and px
     float consCap = 64.f;     // px: a larger distance costs the same
     int coarseRange = 8;      // ± px of the full search at the top pyramid level (§4.1, 1/16 scale)
+    int fieldSlots = 0;       // input fields kept on the GPU (interlaced input, §4.8)
+    float motionLo = 8.f;     // deinterlacer: field difference (10-bit codes) still counted as still
+    float motionHi = 32.f;    // and from where the picture counts as moving
+    int edgeRadius = 2;       // deinterlacer: edge directions tried, ± px per line
+    float edgeRatio = 0.2f;   // a slant must cost less than this part of the vertical's cost
+    float edgeMin = 40.f;     // and the vertical must cost this much (3 pixels, 10-bit codes): a real edge
 };
 
 // GPU time of the last convert(), in ms.
@@ -45,6 +56,16 @@ public:
     // Load an input picture into a ring slot (also builds its luma pyramid).
     void uploadV210(int slot, const uint8_t* src, size_t stride);
     void uploadPlanar(int slot, const uint16_t* y, const uint16_t* cb, const uint16_t* cr);
+
+    // Load an input field (height / 2 lines) into a field slot.
+    void uploadFieldV210(int fslot, const uint8_t* src, size_t stride);
+    void uploadFieldPlanar(int fslot, const uint16_t* y, const uint16_t* cb, const uint16_t* cr);
+    // Build the full picture at the time of field `cur` into picture slot `dst` (with its pyramid).
+    // top: the field holds lines 0, 2, 4 … prev1/next1 are the fields just before and after it (the
+    // other parity), prev2/next2 two fields away (the same parity); -1 when not there.
+    void deinterlace(int dst, int cur, bool top, int prev1, int next1, int prev2, int next2, Deinterlace mode);
+    // GPU time of the last deinterlace(), in ms.
+    float lastDeinterlaceMs() const;
 
     // Build the output picture between slots a and b at phase alpha (0 = a, 1 = b).
     void convert(int a, int b, float alpha, Mode mode);

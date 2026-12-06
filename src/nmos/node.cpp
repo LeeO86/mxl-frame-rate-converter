@@ -355,7 +355,7 @@ void NmosNode::start(std::string const& flowId, std::string const& domainId)
                     tagList(device, config.nmosTags);
                     nmos::insert_resource(nodeModel.node_resources, std::move(device));
 
-                    // The receiver (§5): 1080p v210 at the supported rates.
+                    // The receiver (§5): 1080p v210 at the supported rates, or 1080i (§4.8).
                     auto receiver = nmos::make_receiver(us(ids.receiver), us(ids.device), nmos::transports::mxl, {}, nmos::formats::video,
                         {nmos::media_types::video_v210}, nodeModel.settings);
                     receiver.data[U("label")] = value::string(U("FRC In Video"));
@@ -370,8 +370,14 @@ void NmosNode::start(std::string const& flowId, std::string const& domainId)
                     set[U("urn:x-nmos:cap:format:interlace_mode")] = nmos::make_caps_string_constraint({nmos::interlace_modes::progressive.name});
                     set[U("urn:x-nmos:cap:format:color_sampling")] = nmos::make_caps_string_constraint({sdp::samplings::YCbCr_4_2_2.name});
                     set[U("urn:x-nmos:cap:format:component_depth")] = nmos::make_caps_integer_constraint({std::int64_t{10}});
+                    // Interlaced input (§4.8): 1080i50 and 1080i59.94; NMOS gives the frame rate.
+                    web::json::value iset = set;
+                    iset[U("urn:x-nmos:cap:format:grain_rate")] = nmos::make_caps_rational_constraint({{25, 1}, {30000, 1001}});
+                    iset[U("urn:x-nmos:cap:format:interlace_mode")] = nmos::make_caps_string_constraint(
+                        {nmos::interlace_modes::interlaced_tff.name, nmos::interlace_modes::interlaced_bff.name});
                     web::json::value sets = web::json::value::array();
                     web::json::push_back(sets, std::move(set));
+                    web::json::push_back(sets, std::move(iset));
                     // Keep the caps make_receiver wrote (media_types, BCP-007-03-01 test_07) and add
                     // the constraint sets.
                     auto& caps = receiver.data[U("caps")];
