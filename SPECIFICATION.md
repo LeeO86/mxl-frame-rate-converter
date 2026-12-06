@@ -279,8 +279,8 @@ As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback
 | 1080p59.94 → 50, motion, A4000-class GPU | 0 late output grains in 1 h at `FRC_DELAY_MS=50` (measured: 0 in 70 min, shared GPU; p99 16–20 ms, not the 8 ms first estimated) |
 | Same, one A16 GPU (lab) | informative only: 13–21 ms per picture (M1); in the MXL function 18 ms average, 25 ms max, real time with `FRC_DELAY_MS=80` (1 h, 0 late, M2) |
 | Other rate pairs, one A16 GPU (lab, `FRC_DELAY_MS=80`, 45 s each, clip B looped) | informative: see the table below |
-| CPU of the process | < 0.5 core (upload, download, writer) |
-| Memory | < 1 GB host RSS, < 512 MB GPU memory |
+| CPU of the process | < 0.5 core (upload, download, writer); measured 1.0.0 on the platform: 0.36–0.51 core, 0.6 core for 59.94 output |
+| Memory | < 1 GB host RSS, < 512 MB GPU memory (measured 1.0.0: 562 MiB in `nvidia-smi` including the CUDA context, see `docs/performance.md`) |
 
 Rate pairs on one A16 GPU (1.0.0, `mxl-frc-labtool feed --rate`, delay 80 ms; "ms" is per output picture, copies included):
 
