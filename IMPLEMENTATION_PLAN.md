@@ -98,6 +98,14 @@ Platform functional test, 2026-11-29 (image git-94910d3, before 0.1.0): A4000 sh
 - Open: the visual check was a still picture only.
 - CPU (0.71 core, above the 0.5-core target of §12): the converter thread spun a CPU core while it waited for the GPU (CUDA's default). It now sleeps while waiting (`cudaDeviceScheduleBlockingSync`). Lab, A16: 1.01 → 0.20 core; waking up costs about 0.5–1 ms per picture (max +2–3 ms), well inside the delay.
 
+## 0.2 — Any rate pair, deinterlacing
+
+Step 1, any progressive rate pair (SPECIFICATION §1, §2.1, §12):
+- Input rate from the flow, output rate `FRC_OUTPUT_RATE` (23.98 … 60), delay rounded up to whole output pictures so coinciding pictures are exact copies.
+- Unit tests: every pair of the 8 rates at TAI-sized indexes (α in [0, 1), A never steps back, α exact), copies for 25 → 50, drops only for 50 → 25, pass-through for equal rates.
+- `mxl-frc-eval` 59.94p clips, 41 pictures: identical to M1 (no change to the engine path). Step 2 (30 → 60 kind), 81 pictures: Aerial 48.41, Boat 42.86, Crosswalk 39.80, DrivingPOV 39.77, FoodMarket 37.43, RollerCoaster 37.43, TunnelFlag 23.66 dB (blend 47.75, 26.83, 29.87, 34.29, 27.57, 32.88, 15.38). Step 3 (two of three rebuilt, the frame steps of 20p): 47.70, 40.30, 36.37, 36.74, 33.14, 35.35, 20.37 dB (blend 46.78, 24.49, 27.96, 32.13, 26.42, 31.43, 15.01).
+- Lab: the rate-pair table in SPECIFICATION §12.
+
 ## Deviations
 
 1. 1.0 uses only the pictures A and B (§2.1, §4). The prototype's one-sided occlusion errors needed P and N but made the result worse, so they are off; P and N return with the occlusion work of M1. Minimum delay drops to one input frame plus processing; default 50 ms.
@@ -106,3 +114,5 @@ Platform functional test, 2026-11-29 (image git-94910d3, before 0.1.0): A4000 sh
 4. No separate input reader thread (§2): the converter thread reads A and B by index straight from the input flow's ring, which holds far more than the delay. This saves a host copy of every input picture and a thread; the GPU keeps a cache of 3 pictures (6 until the M2 simplifications).
 5. M2 lab check with `mxl-frc-labtool` (a raw clip as a looped 1080p59.94 feed, and a grabber for the output) instead of mxl-test-player and mxl-webrtc-monitor: deterministic, no NMOS needed before M3. The full chain with the player and the monitor followed in M3 part 1.
 6. Until M3 (now ended), NMOS was not built: `NMOS_ENABLE` was read and checked but ignored (a warning at start), and the route came from `routes.json` (or `POST /api/v1/config/import`).
+7. 0.2: the coarse search range is not scaled for slower input (planned: up to ±16 at 1/16 scale for 25p). Measured with `--coarse-range 16`: no clip gained, in the step-2 and the step-3 test; Crosswalk −0.2/−0.3 dB and TunnelFlag −0.4 dB. The ±128 px at full size plus the phase correlation already cover 25p motion.
+8. 0.2: `FRC_OUTPUT_RATE` applies after a restart, not "flow" as first written: a new rate is a new output flow and a new NMOS flow and source rate; a restart keeps that simple.
