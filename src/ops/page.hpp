@@ -32,7 +32,7 @@ table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;bord
 <dt>ms per picture</dt><dd id="ms"></dd><dt>Interpolated</dt><dd id="interp"></dd><dt>Copied</dt><dd id="copied"></dd>
 <dt>Late → blend</dt><dd id="late"></dd><dt>Pairs missing</dt><dd id="missing"></dd></dl><p id="msg"></p></section>
 <section><h2>Output</h2><dl>
-<dt>Format</dt><dd>1080p50 v210</dd><dt>Writing</dt><dd id="out_w"></dd><dt>Frames</dt><dd id="out_f"></dd>
+<dt>Format</dt><dd id="out_fmt"></dd><dt>Rate setting</dt><dd><select id="rate"><option>23.98</option><option>24</option><option>25</option><option>29.97</option><option>30</option><option>50</option><option>59.94</option><option>60</option></select> <span id="rate_msg"></span></dd><dt>Writing</dt><dd id="out_w"></dd><dt>Frames</dt><dd id="out_f"></dd>
 <dt>Repeated</dt><dd id="out_r"></dd><dt>Late</dt><dd id="out_l"></dd><dt>Domain</dt><dd id="out_d"></dd><dt>Flow</dt><dd id="out_fl"></dd></dl></section>
 <section><h2>NMOS</h2><dl>
 <dt>Registry</dt><dd id="nm_reg"></dd><dt>Registered</dt><dd id="nm_up"></dd><dt>Activations</dt><dd id="nm_act"></dd><dt>Node</dt><dd id="nm_node"></dd></dl></section>
@@ -53,20 +53,25 @@ async function poll(){
   set('eff',c.mode_effective!==c.mode?'→ '+c.mode_effective+' ('+c.reason+')':'');set('gpu',c.gpu||'none (CPU blend)');set('delay',c.delay_ms+' ms');
   set('ms','last '+c.ms_last.toFixed(1)+' · avg '+c.ms_avg.toFixed(1)+' · max '+c.ms_max.toFixed(1));
   set('interp',c.interpolated);set('copied',c.copied);set('late',c.fallback_late);set('missing',c.pairs_missing);
-  const o=s.output;set('out_w',o.writing?'yes':'no');set('out_f',o.frames);set('out_r',o.repeated);set('out_l',o.late);set('out_d',o.domain_id);set('out_fl',o.flow_id);
+  const o=s.output;set('out_fmt',o.format+' v210');set('out_w',o.writing?'yes':'no');set('out_f',o.frames);set('out_r',o.repeated);set('out_l',o.late);set('out_d',o.domain_id);set('out_fl',o.flow_id);
   const n=s.nmos;set('nm_reg',n.enabled?(n.registry||'none'):'NMOS off');set('nm_up',n.enabled&&n.registry?(n.registered?'yes':'no'):'—');set('nm_act',n.activations);set('nm_node',n.node_id);
  }catch(e){const h=$('health');h.textContent='offline';h.className='pill bad'}
 }
 async function loadCfg(){
  const c=await (await fetch('api/v1/config')).json();
  $('cfg').innerHTML='';
- for(const k of c.settings){const r=document.createElement('tr');
+ for(const k of c.settings){if(k.key==='FRC_OUTPUT_RATE'){$('rate').value=k.value;$('rate').disabled=!k.editable;$('rate').title=k.editable?'':'set by the environment'}
+  const r=document.createElement('tr');
   for(const t of [k.key,k.value,k.source+' · '+k.apply]){const d=document.createElement('td');d.textContent=t;r.appendChild(d)}
   $('cfg').appendChild(r)}
 }
 $('mode').onchange=async e=>{
  const r=await fetch('api/v1/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({FRC_MODE:e.target.value})});
  set('msg',r.ok?'Mode saved.':'Mode not saved: '+((await r.json()).error||r.status));loadCfg();
+};
+$('rate').onchange=async e=>{
+ const r=await fetch('api/v1/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({FRC_OUTPUT_RATE:e.target.value})});
+ set('rate_msg',r.ok?'saved: takes effect after a restart':'not saved: '+((await r.json()).error||r.status));loadCfg();
 };
 poll();loadCfg();setInterval(poll,1000);
 </script></body></html>

@@ -32,7 +32,14 @@ TEST_CASE("config: env beats file, invalid values throw") {
     CHECK(c.mode == "blend");
     CHECK_THROWS_AS(frc::loadConfig({{"FRC_DELAY_MS", "30"}}, {}), frc::ConfigError);       // below one frame + processing
     CHECK_THROWS_AS(frc::loadConfig({{"FRC_MODE", "magic"}}, {}), frc::ConfigError);
-    CHECK_THROWS_AS(frc::loadConfig({{"FRC_OUTPUT_RATE", "25"}}, {}), frc::ConfigError);   // 1.0: 50 only
+    CHECK_THROWS_AS(frc::loadConfig({{"FRC_OUTPUT_RATE", "48"}}, {}), frc::ConfigError);
+    CHECK_THROWS_AS(frc::loadConfig({{"FRC_OUTPUT_RATE", "fast"}}, {}), frc::ConfigError);
+    const auto c25 = frc::loadConfig({{"HOST_ID", "lab1"}, {"FRC_OUTPUT_RATE", "25"}}, {});
+    CHECK(c25.outputRateNum == 25);
+    CHECK(c25.outputRateDen == 1);
+    const auto c5994 = frc::loadConfig({{"HOST_ID", "lab1"}, {"FRC_OUTPUT_RATE", "60000/1001"}}, {});
+    CHECK(c5994.outputRateNum == 60000);
+    CHECK(c5994.outputRateDen == 1001);
     CHECK_THROWS_AS(frc::loadConfig({}, {{"NO_SUCH_KEY", "1"}}), frc::ConfigError);
     CHECK_THROWS_AS(frc::loadConfig({{"WEB_PORT", "3353"}}, {}), frc::ConfigError);         // NMOS port + 1
     CHECK_NOTHROW(frc::loadConfig({{"SOME_CI_PIN", "x"}}, {}));                              // unknown env is ignored

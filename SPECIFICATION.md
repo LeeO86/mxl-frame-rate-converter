@@ -1,6 +1,6 @@
 # mxl-frame-rate-converter — Specification
 
-Status: Draft v0.3 (the engine exists, M0 and M1; the MXL function does not yet)
+Status: Draft v0.4 (0.1.0 released: 59.94 → 50; 0.2: any progressive rate pair)
 Repository: `LeeO86/mxl-frame-rate-converter` (private until the first test release)
 Aligns with: the media function guideline G1–G14 and the platform conventions as written out in `LeeO86/mxl-audio-mixer` SPECIFICATION Appendices A and B, and the siblings `LeeO86/mxl-scopes` (spec structure, CUDA notes), `mxl-color-corrector` (one input, one output, same raster), `mxl-multiviewer` (TAI-paced writer, flow re-open).
 
@@ -12,7 +12,7 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119
 
 `mxl-frame-rate-converter` reads one MXL video flow at one frame rate and writes one MXL video flow at another frame rate. It builds the missing in-between pictures with motion compensation on an NVIDIA GPU, so moving pictures do not show the double images of a plain blend.
 
-First target, normative for 1.0: **1080p59.94 in, 1080p50 out**, `video/v210`.
+Formats: 1080p `video/v210`, any pair of the progressive rates 23.98, 24, 25, 29.97, 30, 50, 59.94 and 60. The input rate comes from the input flow, the output rate from `FRC_OUTPUT_RATE`. The first target, and the most measured case, is **1080p59.94 in, 1080p50 out**.
 
 Design principles:
 
@@ -28,7 +28,8 @@ Design principles:
 | Stage | Release | Content |
 | --- | --- | --- |
 | 1 | 1.0 (normative) | 1080p59.94 → 1080p50, v210, progressive. Motion path on CUDA, blend fallback. NMOS, REST, metrics, status page |
-| 2 | 1.x (informative) | Other progressive pairs with the same raster (50 → 59.94, 25 → 29.97, 23.98 → 25). `video/v210a` (key converted with the same vectors) |
+| 2 | 0.2 (done) | Any pair of the progressive rates 23.98 … 60 with the same raster (§2.1) |
+| 2b | later (informative) | `video/v210a` (key converted with the same vectors) |
 | 3 | later (informative) | Interlaced input or output; UHD; quality modes (more candidates, larger search) |
 
 Out of scope: audio, scaling, colour conversion, compressed flows, ST 2110 I/O.
@@ -49,7 +50,7 @@ Out of scope: audio, scaling, colour conversion, compressed flows, ST 2110 I/O.
 │    cache of 6 pictures, estimate motion A↔B, interpolate at α,     │
 │    pack v210, download for the writer                              │
 │        │                                                           │
-│  output writer (TAI paced, 50 Hz)                                  │
+│  output writer (TAI paced, at the output rate)                     │
 │    mxlFlowWriter: commits grain N at its time                      │
 │                                                                    │
 │  nmos-cpp node · REST and status page · /metrics                   │
@@ -61,23 +62,24 @@ Out of scope: audio, scaling, colour conversion, compressed flows, ST 2110 I/O.
 
 ### 2.1 Timing
 
-- Input picture `k` has the time `tin(k) = k × 1001 / 60000` s (TAI, MXL grain index). Output picture `n` has `tout(n) = n / 50` s.
-- The output picture `n` shows the scene at the time `s = tout(n) − D`, where `D` is the fixed conversion delay (`FRC_DELAY_MS`, §7). The converter takes the input pictures `A = floor(s / Tin)` and `B = A + 1`, and the phase `α = (s − tin(A)) / Tin`, 0 ≤ α < 1.
-- `B` must be in the ring, so `D` MUST be at least one input frame (16.7 ms) plus the processing time. Default `D = 50 ms` (3 input frames), which leaves room for a slow picture. 1.0 uses only `A` and `B`; the neighbours `P = A − 1` and `N = B + 1` are kept in the ring in case a later version handles occlusion (§4.5).
-- 59.94 → 50 gives five output pictures for every six input pictures (exactly: 50 × 1001 / 60000). So each input pair is used at most once, and about one pair in six is not used. The motion search runs only for the pairs that are used.
+- Input picture `k` has the time `tin(k) = k × Tin` (TAI, MXL grain index; `Tin` = 1 / input rate, e.g. 1001 / 60000 s). Output picture `n` has `tout(n) = n × Tout` (e.g. 1 / 50 s). All arithmetic is on exact fractions, so there is no drift.
+- The fixed conversion delay `D` (`FRC_DELAY_MS`, §7) is rounded up to whole output pictures, `D = m × Tout`. The output picture `n` shows the scene at the time `s = tout(n − m)`. The converter takes the input pictures `A = floor(s / Tin)` and `B = A + 1`, and the phase `α = (s − tin(A)) / Tin`, 0 ≤ α < 1.
+- Why rounded: output pictures that fall exactly on an input picture then get `α = 0` and are exact copies. 25 → 50 copies every second picture and builds the others at `α = 0.5`; 50 → 25 only drops pictures; equal rates pass the pictures through, `D` later. With 50 ms at 50p the delay is 60 ms.
+- `B` must be in the ring, so `D` MUST be at least one input frame plus the processing time. Default 50 ms. Only `A` and `B` are used; the neighbours `P = A − 1` and `N = B + 1` stay in the ring in case a later version handles occlusion (§4.5).
+- 59.94 → 50 gives five output pictures for every six input pictures (exactly: 50 × 1001 / 60000). So each input pair is used at most once, and about one pair in six is not used. The motion search runs only for the pairs that are used. Upconversion (e.g. 25 → 50, 50 → 59.94) uses a pair once or more; downconversion with a whole ratio (50 → 25) never interpolates.
 - When `α` is within `FRC_SNAP` (default 0.02) of 0 or 1, the output is a copy of the nearest input picture (no interpolation).
 - Grain time of the output (open question 1): the output grain `n` is committed at `tout(n)` and carries the index `n`, its content shows the scene at `tout(n) − D`. Video is then `D` late against audio of the same time. The delay is reported in `/api/v1/status` and as a metric, so the platform can delay audio by the same amount.
 
 ### 2.2 Input
 
-- The converter thread follows the routed flow like mxl-multiviewer §5.3: `not_routed`, `waiting`, `running`, `holding`, `no_signal`, `format_mismatch`, resync, flow re-creation. The age of the newest grain decides between `running`, `holding` (older than 3 frames + `D`) and `no_signal` (older than `FRC_HOLD_MS` + `D`).
+- The converter thread follows the routed flow like mxl-multiviewer §5.3: `not_routed`, `waiting`, `running`, `holding`, `no_signal`, `format_mismatch`, resync, flow re-creation. The age of the newest grain decides between `running`, `holding` (older than 3 input frames + `D`) and `no_signal` (older than `FRC_HOLD_MS` + `D`).
 - It reads only the pictures it needs, `A` and `B`, by grain index straight from the input flow's ring; the ring holds `MXL_HISTORY_DURATION_NS` of pictures, far more than `D`. A picture is uploaded once into a GPU cache of 3 pictures (B of one pair is often A of the next, so it holds A, B and the next picture). After the upload the converter checks that the writer did not reuse the grain's slot meanwhile.
 - A missing input picture (a gap, or one that arrives too late) means the pair cannot be built; the output takes the picture of the pair that is there and counts `pairs_missing_total`. With neither, the writer repeats.
 
 ### 2.3 Converter
 
 - One CUDA stream, one thread. Per output picture: wait for the inputs (at most until the picture must start), motion search, interpolation, v210 pack, download into one of 4 output buffers.
-- Budget: one output frame (20 ms) on average. The delay `D` gives slack for single slow frames. When the converter falls behind the writer, it drops to blend for that picture (§4.6) and counts `frames_fallback_total{reason="late"}`.
+- Budget: one output frame (20 ms at 50p, 16.7 ms at 59.94p) on average for each interpolated picture. The delay `D` gives slack for single slow frames. When the converter falls behind the writer, it drops to blend for that picture (§4.6) and counts `frames_fallback_total{reason="late"}`.
 
 ### 2.4 Output writer
 
@@ -106,6 +108,7 @@ All steps work on the luma of the two pictures `A` and `B`. Vectors are per 8×8
 - Luma pyramid of 5 levels (2× box down-scaling).
 - Coarse level: full search ±8 px for each 8×8 block (sum of absolute differences). Each finer level: the vector of the coarser level ×2, then ±1 px.
 - Result: one search vector per block.
+- The range stays ±8 (±128 px at full size) for every input rate: with ±16 the drop-two-of-three test (§4.7, frame steps of 20p) gained nothing and two clips lost 0.2–0.4 dB.
 
 ### 4.2 Phase correlation
 
@@ -164,13 +167,13 @@ The test clips are not in this repository (their licence does not allow it). The
 
 ## 5. Inputs
 
-- One video receiver (BCP-004-01 caps): `video/v210`, progressive, 1920×1080, grain rate 60000/1001.
+- One video receiver (BCP-004-01 caps): `video/v210`, progressive, 1920×1080, grain rate any of 24000/1001, 24, 25, 30000/1001, 30, 50, 60000/1001, 60.
 - IS-05 as mxl-multiviewer §4.2: an activation with UUIDs is accepted even if the flow is not there yet (`waiting`, backoff 250 ms → 5 s); `master_enable: false` stops the reader (`not_routed`); the route is saved in `<FRC_STATE_DIR>/routes.json` and restored at start.
 - Another format or rate → `format_mismatch`, the output shows black and counts it.
 
 ## 6. Output
 
-- One `video/v210` flow, 1920×1080, rate `FRC_OUTPUT_RATE` (`50/1` in 1.0), in this process's own output domain.
+- One `video/v210` flow, 1920×1080, rate `FRC_OUTPUT_RATE` (default 50), in this process's own output domain.
 - History: `MXL_HISTORY_DURATION_NS` (default 200 ms) for a new domain only.
 
 ### 6.1 NMOS resources and labels
@@ -182,7 +185,7 @@ The test clips are not in this repository (their licence does not allow it). The
 | Video receiver | `FRC In Video` | `FRC In:Video` |
 | Video source, flow, sender | `FRC Out Video` | `FRC Out:Video` |
 
-- UUIDv5 ids from `NMOS_SEED` with the names `mxl-frc/<seed>/node`, `/device`, `/domain`, `/in/video`, `/out/video/source`, `/out/video/sender`, `/out/video/flow/<w>x<h>p<rate>`.
+- UUIDv5 ids from `NMOS_SEED` with the names `mxl-frc/<seed>/node`, `/device`, `/domain`, `/in/video`, `/out/video/source`, `/out/video/sender`, `/out/video/flow/<w>x<h>p<rate>` (`1920x1080p50`, `1920x1080p59.94`: a new output rate gives a new flow id).
 - No custom tags in 1.0 (a delay tag would need the maintainer's OK first).
 
 ---
@@ -196,8 +199,8 @@ Precedence: environment > `FRC_CONFIG_FILE` (flat JSON) > defaults. Invalid conf
 | Key | Default | Apply | Meaning |
 | --- | --- | --- | --- |
 | `FRC_MODE` | `motion` | live | `motion`, `blend`, `nearest` (§4.6) |
-| `FRC_OUTPUT_RATE` | `50` | flow | `50` only in 1.0 |
-| `FRC_DELAY_MS` | 50 | restart | conversion delay `D` (§2.1), 40–200 |
+| `FRC_OUTPUT_RATE` | `50` | restart | `23.98`, `24`, `25`, `29.97`, `30`, `50`, `59.94`, `60` (or a fraction such as `60000/1001`); a new output flow |
+| `FRC_DELAY_MS` | 50 | restart | conversion delay `D` (§2.1), 40–200, rounded up to whole output pictures |
 | `FRC_SNAP` | 0.02 | live | copy instead of interpolate near α = 0 or 1 |
 | `FRC_ZERO_BONUS` | 1.5 | live | cost bonus of the zero vector |
 | `FRC_GPU` | 0 | restart | CUDA device index |
@@ -246,12 +249,28 @@ As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback
 | --- | --- |
 | 1080p59.94 → 50, motion, A4000-class GPU | 0 late output grains in 1 h at `FRC_DELAY_MS=50` (measured: 0 in 70 min, shared GPU; p99 16–20 ms, not the 8 ms first estimated) |
 | Same, one A16 GPU (lab) | informative only: 13–21 ms per picture (M1); in the MXL function 18 ms average, 25 ms max, real time with `FRC_DELAY_MS=80` (1 h, 0 late, M2) |
+| Other rate pairs, one A16 GPU (lab, `FRC_DELAY_MS=80`, 45 s each, Boat clip looped) | informative: see the table below |
 | CPU of the process | < 0.5 core (upload, download, writer) |
 | Memory | < 1 GB host RSS, < 512 MB GPU memory |
 
+Rate pairs on one A16 GPU (0.2, `mxl-frc-labtool feed --rate`, delay 80 ms; "ms" is per output picture, copies included):
+
+| Pair | Interpolated / copied | ms avg / max | Late → blend | Late, repeated output |
+| --- | --- | --- | --- | --- |
+| 59.94 → 50 | 96 % / 4 % | 18.6 / 25.4 | 0 | 0, 0 |
+| 25 → 50 | 50 % / 50 % | 10.9 / 24.1 | 1 (start) | 0, 0 |
+| 29.97 → 59.94 | 50 % / 50 % | 10.1 / 24.6 | 1 (start) | 0, 0 |
+| 24 → 50 | 96 % / 4 % | 16.9 / 23.6 | 1 (start) | 0, 0 |
+| 23.98 → 25 | 96 % / 4 % | 17.5 / 23.8 | 0 | 0, 0 |
+| 59.94 → 23.98 | 50 % / 50 % | 12.3 / 25.9 | 0 | 0, 0 |
+| 50 → 25, 50 → 50 | 0 % / 100 % | 4.0 / 15 | 0 | 0, 1 (start) |
+| 50 → 59.94 | 96 % / 4 % | 16.3 / 28.9 | 215 of 2,683 (8 %) | 0, 23 |
+
+Output at 59.94 or 60 with interpolation in most pictures needs a faster GPU than the A16 (16.7 ms per picture); an A4000-class GPU (about 4× faster, §11) has room.
+
 ## 13. Testing
 
-- **Unit (no GPU, no libmxl):** timing (α and pair choice for 59.94 → 50 over a long stretch: every output time once, five out per six in, no drift after 24 h of indexes), v210 pack and unpack, CPU blend and black, config and its store, routes, REST and probes.
+- **Unit (no GPU, no libmxl):** timing (α and pair choice for 59.94 → 50 over a long stretch: every output time once, five out per six in, no drift after 24 h of indexes; every pair of supported rates at TAI-sized indexes; exact copies and drops for whole ratios), rate parsing and names, v210 pack and unpack, CPU blend and black, config and its store, routes, REST and probes.
 - **GPU (skips with exit 77 without a GPU):** synthetic moving textures (pan, two objects crossing, still areas): motion above 40 dB and at least 10 dB better than blend, a still picture stays bit-exact, α = 0 gives `A`.
 - **Lab:** `mxl-frc-eval` on the test clips (§4.7) after every change to the engine, plus a visual check of crops (thin lines, picture border, crossing objects). 1 h run on the lab host with `mxl-frc-labtool feed` as the source (a test clip, looped) and `mxl-frc-labtool grab` for a look at the output. Routing with IS-05 (activate, disable, restart restores the route).
 - **NMOS (CI):** AMWA nmos-testing IS-04-01, IS-05-01, IS-05-02 and BCP-007-03-01 against the node in the image, with an nmos-cpp registry and DNS-SD off (`tests/nmos/amwa.sh`). Every result that is not Pass is listed with its reason in `tests/nmos/amwa-expected-off.json`; any other result fails the job. After the last suite the node must be gone from the registry. Never in the lab: the registry's mDNS responder would announce itself there.

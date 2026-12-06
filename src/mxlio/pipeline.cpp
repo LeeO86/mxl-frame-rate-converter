@@ -2,6 +2,7 @@
 
 #include "domain/scan.hpp"
 #include "engine/engine.hpp"
+#include "engine/formats.hpp"
 #include "engine/timing.hpp"
 #include "engine/v210.hpp"
 #include "nmos/ids.hpp"
@@ -27,14 +28,13 @@ namespace frc {
 
 namespace {
 
-constexpr int kW = 1920, kH = 1080;                 // 1.0 raster (§1)
-constexpr Rate kIn{60000, 1001}, kOut{50, 1};       // 1.0 rates (§1)
+constexpr int kW = 1920, kH = 1080;                 // the raster (§1)
 constexpr int kOutbox = 4;                          // converted pictures waiting for the writer
 constexpr int kGpuSlots = 3;                        // input pictures kept on the GPU: A, B and the next one (§2.2)
 const size_t kStride = v210Stride(kW);
 const size_t kBytes = kStride * kH;
 
-const mxlRational kInRate{(int64_t)kIn.num, (int64_t)kIn.den}, kOutRate{(int64_t)kOut.num, (int64_t)kOut.den};
+mxlRational toMxl(Rate r) { return mxlRational{r.num, r.den}; }
 
 std::string readFlowDef(mxlInstance instance, const std::string& flowId) {
     size_t size = 0;
@@ -62,25 +62,23 @@ std::string formatProblem(const std::string& flowDef, const mxlFlowInfo& info, s
         return "raster " + std::to_string(num("frame_width")) + "x" + std::to_string(num("frame_height"));
     if (json::fieldString(root, "interlace_mode").value_or("progressive") != "progressive") return "interlaced";
     const auto& r = info.config.common.grainRate;
-    if (r.numerator != kIn.num || r.denominator != kIn.den)
+    if (!isSupportedRate(Rate{r.numerator, r.denominator}))
         return "grain_rate " + std::to_string(r.numerator) + "/" + std::to_string(r.denominator);
     return {};
 }
 
-std::string outputFlowDef(const std::string& id) {
+std::string outputFlowDef(const std::string& id, Rate out) {
     const std::string w = std::to_string(kW), h = std::to_string(kH), cw = std::to_string(kW / 2);
     return "{\"id\":\"" + id +
            "\",\"format\":\"urn:x-nmos:format:video\",\"label\":\"FRC Out Video\",\"description\":\"Frame rate converter output\","
            "\"tags\":{\"urn:x-nmos:tag:grouphint/v1.0\":[\"FRC Out:Video\"]},\"parents\":[],\"media_type\":\"video/v210\","
-           "\"grain_rate\":{\"numerator\":" + std::to_string(kOut.num) + ",\"denominator\":" + std::to_string(kOut.den) +
+           "\"grain_rate\":{\"numerator\":" + std::to_string(out.num) + ",\"denominator\":" + std::to_string(out.den) +
            "},\"frame_width\":" + w + ",\"frame_height\":" + h +
            ",\"interlace_mode\":\"progressive\",\"colorspace\":\"BT709\",\"transfer_characteristic\":\"SDR\",\"components\":["
            "{\"name\":\"Y\",\"width\":" + w + ",\"height\":" + h + ",\"bit_depth\":10},"
            "{\"name\":\"Cb\",\"width\":" + cw + ",\"height\":" + h + ",\"bit_depth\":10},"
            "{\"name\":\"Cr\",\"width\":" + cw + ",\"height\":" + h + ",\"bit_depth\":10}]}";
 }
-
-uint64_t toutNs(int64_t n) { return mxlIndexToTimestamp(&kOutRate, (uint64_t)n); }
 
 }  // namespace
 
@@ -89,6 +87,9 @@ struct Pipeline::Impl {
     AppState& state;
     Metrics& metrics;
     NmosIds ids;
+    Rate out;                // output picture rate (FRC_OUTPUT_RATE)
+    mxlRational outRate;
+    int64_t delayPics;       // D in whole output pictures (§2.1)
     std::string domainId;
     bool createdDomain = false;
     std::atomic<bool> run{false};
@@ -110,7 +111,9 @@ struct Pipeline::Impl {
     };
     std::array<Out, kOutbox> outbox;
 
-    Impl(Config c, AppState& s, Metrics& m) : cfg(std::move(c)), state(s), metrics(m), ids(makeNmosIds(cfg.nmosSeed)) {
+    Impl(Config c, AppState& s, Metrics& m)
+        : cfg(std::move(c)), state(s), metrics(m), ids(makeNmosIds(cfg.nmosSeed)), out{cfg.outputRateNum, cfg.outputRateDen}, outRate(toMxl(out)),
+          delayPics(delayPictures((int64_t)cfg.delayMs * 1000000, out)) {
         live = Live{cfg.mode, cfg.snap, cfg.zeroBonus, cfg.holdMs};
         for (auto& o : outbox) o.pic.resize(kBytes);
         // Counters start at 0 so /metrics shows them before the first event.
@@ -120,7 +123,9 @@ struct Pipeline::Impl {
         metrics.inc("frames_fallback_total", {{"reason", "late"}}, 0);
     }
 
-    std::string outputFlowId() const { return ids.flow(std::to_string(kW) + "x" + std::to_string(kH) + "p50"); }
+    std::string outputFlowId() const { return ids.flow(std::to_string(kW) + "x" + std::to_string(kH) + "p" + rateName(out)); }
+    uint64_t toutNs(int64_t n) const { return mxlIndexToTimestamp(&outRate, (uint64_t)n); }
+    int delayMsEffective() const { return (int)((picturesToNs(delayPics, out) + 500000) / 1000000); }
 
     Live liveSettings() {
         std::lock_guard l{liveMu};
@@ -155,7 +160,7 @@ struct Pipeline::Impl {
         // The GPU engine, or the CPU blend without one (§4.6).
         std::unique_ptr<Engine> engine;
         ConverterView cv;
-        cv.delayMs = cfg.delayMs;
+        cv.delayMs = delayMsEffective();
         std::string gpuName;
         if (Engine::deviceAvailable(cfg.gpu, &gpuName)) {
             try {
@@ -168,8 +173,8 @@ struct Pipeline::Impl {
             }
         }
         if (!engine) logWarn("no_gpu", {{"device", std::to_string(cfg.gpu)}, {"fallback", "blend on the CPU"}});
-        logInfo("converter", {{"gpu", cv.gpu.empty() ? "none" : cv.gpu}, {"delay_ms", std::to_string(cfg.delayMs)}});
-        metrics.set("delay_seconds", {}, cfg.delayMs / 1000.0);
+        logInfo("converter", {{"gpu", cv.gpu.empty() ? "none" : cv.gpu}, {"delay_ms", std::to_string(cv.delayMs)}, {"output", formatName(kH, out, false)}});
+        metrics.set("delay_seconds", {}, picturesToNs(delayPics, out) / 1e9);
 
         struct GpuSlot { int64_t idx = -1; uint64_t used = 0; };
         std::array<GpuSlot, kGpuSlots> slots;
@@ -189,7 +194,9 @@ struct Pipeline::Impl {
         int64_t nextN = -1;
         double ewmaMotionMs = 15.0;
         float zeroBonus = (float)cfg.zeroBonus;
-        const int64_t delayNs = (int64_t)cfg.delayMs * 1000000;
+        const int64_t delayNs = picturesToNs(delayPics, out);
+        Rate src{60000, 1001};          // the input picture rate, from the flow when it opens
+        mxlRational srcRate = toMxl(src);
 
         auto closeReader = [&] {
             if (reader) mxlReleaseFlowReader(instance, reader);
@@ -267,7 +274,11 @@ struct Pipeline::Impl {
                 if (mxlFlowReaderGetInfo(reader, &info) != MXL_STATUS_OK) { closeReader(); toWaiting("flow_not_found"); continue; }
                 grainCount = info.config.discrete.grainCount;
                 problem = formatProblem(readFlowDef(instance, route.flowId), info, in.label);
-                in.format = problem.empty() ? "1080p59.94" : "";
+                if (problem.empty()) {
+                    src = Rate{info.config.common.grainRate.numerator, info.config.common.grainRate.denominator};
+                    srcRate = toMxl(src);
+                }
+                in.format = problem.empty() ? formatName(kH, src, false) : "";
                 backoff = 250;
                 logInfo("input_opened", {{"flow", route.flowId}, {"label", in.label}, {"problem", problem}, {"grains", std::to_string(grainCount)}});
             }
@@ -295,13 +306,13 @@ struct Pipeline::Impl {
                 metrics.inc("input_grains_total", {}, (double)(head - lastHead));
             }
             if (head != MXL_UNDEFINED_INDEX) lastHead = head;
-            const uint64_t newestOrigin = head == MXL_UNDEFINED_INDEX ? 0 : mxlIndexToTimestamp(&kInRate, head);
+            const uint64_t newestOrigin = head == MXL_UNDEFINED_INDEX ? 0 : mxlIndexToTimestamp(&srcRate, head);
             const uint64_t age = now0 > newestOrigin ? now0 - newestOrigin : 0;
             in.latencyMs = age / 1e6;
             in.reason.clear();
             if (newestOrigin == 0) { in.state = "waiting"; in.reason = "no_grain"; }
             else if (age > (uint64_t)ls.holdMs * 1000000ull + (uint64_t)delayNs) in.state = "no_signal";
-            else if (age > 3 * 16683333ull + (uint64_t)delayNs) in.state = "holding";
+            else if (age > (uint64_t)(3 * picturesToNs(1, src)) + (uint64_t)delayNs) in.state = "holding";
             else in.state = "running";
             if (in.state != "running") {
                 publish();
@@ -310,13 +321,13 @@ struct Pipeline::Impl {
             }
 
             // The next output picture: not one the writer has passed, at most kOutbox − 1 ahead of it.
-            const int64_t nNow = (int64_t)mxlGetCurrentIndex(&kOutRate);
+            const int64_t nNow = (int64_t)mxlGetCurrentIndex(&outRate);
             int64_t n = std::max(nextN, nNow + 1);
             if (n > nNow + kOutbox - 1) {
                 mxlSleepUntil(toutNs(n - kOutbox + 1));
                 continue;
             }
-            const Phase ph = phaseFor(n, kIn, kOut, delayNs);
+            const Phase ph = phaseFor(n - delayPics, src, out, 0);
             const uint64_t deadline = toutNs(n) - 1000000;   // the writer copies it at tout(n)
             const uint64_t ia = (uint64_t)ph.a, ib = ia + 1;
 
@@ -447,15 +458,16 @@ struct Pipeline::Impl {
         OutputView view;
         view.domainId = domainId;
         view.flowId = outputFlowId();
+        view.format = formatName(kH, out, false);
         mxlFlowWriter writer = nullptr;
         auto open = [&] {
             mxlFlowConfigInfo fc{};
-            const std::string def = outputFlowDef(view.flowId);
+            const std::string def = outputFlowDef(view.flowId, out);
             if (mxlCreateFlowWriter(instance, def.c_str(), "{\"maxCommitBatchSizeHint\":1}", &writer, &fc, nullptr) != MXL_STATUS_OK) {
                 writer = nullptr;
                 logError("output_flow_failed", {{"flow", view.flowId}});
             } else {
-                logInfo("output_flow", {{"flow", view.flowId}, {"format", "1080p50"}, {"grains", std::to_string(fc.discrete.grainCount)}});
+                logInfo("output_flow", {{"flow", view.flowId}, {"format", view.format}, {"grains", std::to_string(fc.discrete.grainCount)}});
             }
             view.writing = writer != nullptr;
             state.setOutput(view);
@@ -464,17 +476,17 @@ struct Pipeline::Impl {
         std::vector<uint8_t> black(kBytes);
         v210Black(black.data(), kStride, kH);
         const uint8_t* previous = nullptr;
-        uint64_t index = mxlGetCurrentIndex(&kOutRate) + 1;
+        uint64_t index = mxlGetCurrentIndex(&outRate) + 1;
         while (run.load()) {
             state.beatWriter();
             if (!writer) {
                 std::this_thread::sleep_for(std::chrono::seconds(1));
                 open();
-                index = mxlGetCurrentIndex(&kOutRate) + 1;
+                index = mxlGetCurrentIndex(&outRate) + 1;
                 previous = nullptr;
                 continue;
             }
-            const uint64_t nowIndex = mxlGetCurrentIndex(&kOutRate);
+            const uint64_t nowIndex = mxlGetCurrentIndex(&outRate);
             if (nowIndex != MXL_UNDEFINED_INDEX && nowIndex > index) {   // this thread was held up
                 view.late += nowIndex - index;
                 metrics.inc("output_frames_late_total", {}, (double)(nowIndex - index));

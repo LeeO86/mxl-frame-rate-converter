@@ -595,7 +595,7 @@ void Engine::convert(int a, int b, float alpha, Mode mode) {
         bool top = l == LV - 1;
         kBlockSearch<<<grid2(d.lw[l], d.lh[l], b8), b8, 0, d.st>>>(A.pyr[l].tex, B.pyr[l].tex, d.lw[l], d.lh[l],
                                                                   top ? nullptr : d.field[l + 1], top ? 0 : d.lw[l + 1],
-                                                                  top ? 0 : d.lh[l + 1], top ? 8 : 1, d.field[l]);
+                                                                  top ? 0 : d.lh[l + 1], top ? d.cfg.coarseRange : 1, d.field[l]);
     }
     CK(cudaEventRecord(d.ev[1], d.st));
     kTileLoad<<<g.nt, 256, 0, d.st>>>(A.y, g.tx, d.tileA);

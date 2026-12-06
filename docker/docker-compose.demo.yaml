@@ -5,7 +5,7 @@
 #   docker compose -f docker/docker-compose.demo.yaml up
 #
 # The route service connects the converter's receiver to the test picture over IS-05. Then open
-# the status page at http://127.0.0.1:8200/ and Grafana at http://127.0.0.1:3000/. The 1080p50
+# the status page at http://127.0.0.1:8200/ and Grafana at http://127.0.0.1:3000/. The 1080p50 (FRC_OUTPUT_RATE)
 # output is an ordinary MXL flow: watch it with mxl-webrtc-monitor or a multiviewer.
 # Host networking: the ports below must be free (3210-3212, 3352-3353, 8200, 9090, 3000). The
 # registry's mDNS responder cannot be switched off: it announces itself on the local network, so

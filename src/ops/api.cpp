@@ -63,7 +63,7 @@ std::string Api::statusJson() const {
       << ",\"gpu\":" << quote(cv.gpu) << ",\"delay_ms\":" << cv.delayMs << ",\"ms_last\":" << num(cv.lastMs) << ",\"ms_avg\":" << num(cv.avgMs)
       << ",\"ms_max\":" << num(cv.maxMs) << ",\"interpolated\":" << cv.interpolated << ",\"copied\":" << cv.copied
       << ",\"fallback_late\":" << cv.fallbackLate << ",\"pairs_missing\":" << cv.pairsMissing << "}"
-      << ",\"output\":{\"domain_id\":" << quote(out.domainId) << ",\"flow_id\":" << quote(out.flowId) << ",\"format\":\"1080p50\",\"writing\":"
+      << ",\"output\":{\"domain_id\":" << quote(out.domainId) << ",\"flow_id\":" << quote(out.flowId) << ",\"format\":" << quote(out.format) << ",\"writing\":"
       << boolean(out.writing) << ",\"frames\":" << out.frames << ",\"late\":" << out.late << ",\"repeated\":" << out.repeated << "}"
       << ",\"nmos\":{\"enabled\":" << boolean(nm.enabled) << ",\"registered\":" << boolean(nm.registered) << ",\"registry\":" << quote(nm.registry)
       << ",\"node_id\":" << quote(nm.nodeId) << ",\"activations\":" << nm.activations << "}}";

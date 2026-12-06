@@ -19,4 +19,12 @@ struct Phase {
 // that time, alpha the fraction of an input frame from A towards B.
 Phase phaseFor(int64_t n, Rate in, Rate out, int64_t delayNs);
 
+// The delay D in whole output pictures: rounded up to the next output picture. Then output
+// picture n shows the scene at tout(n − m), and output pictures that fall on an input picture
+// (α = 0) are exact copies: 25 → 50 copies every second picture, 50 → 25 only drops, equal rates
+// pass the pictures through (SPECIFICATION §2.1).
+int64_t delayPictures(int64_t delayNs, Rate out);
+// Length of m output pictures in ns, rounded down.
+int64_t picturesToNs(int64_t m, Rate out);
+
 }  // namespace frc

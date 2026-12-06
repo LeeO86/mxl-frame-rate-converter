@@ -1,4 +1,4 @@
-// mxl-frame-rate-converter: one MXL video flow in (1080p59.94), one out (1080p50) (SPECIFICATION §1).
+// mxl-frame-rate-converter: one MXL video flow in, one out at FRC_OUTPUT_RATE (SPECIFICATION §1).
 // Startup (§10): config (78) → state dir → output domain → threads → web port (75) → NMOS node (75) → route.
 #include "app/state.hpp"
 #include "config/store.hpp"

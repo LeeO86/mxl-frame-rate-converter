@@ -21,6 +21,7 @@ struct EngineConfig {
     float smoothCap = 8.f;    // px: a larger distance to a neighbour costs the same
     float cons = 0.15f;       // weight of the consistency with the forward field, per pixel and px
     float consCap = 64.f;     // px: a larger distance costs the same
+    int coarseRange = 8;      // ± px of the full search at the top pyramid level (§4.1, 1/16 scale)
 };
 
 // GPU time of the last convert(), in ms.
