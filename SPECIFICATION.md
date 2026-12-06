@@ -152,13 +152,13 @@ The repository carries `mxl-frc-eval`: it reads a raw 4:2:2 10-bit file, drops e
 
 | Clip | Blend dB | M0 dB | M1 dB | M1 worst picture dB | M1 ms per picture |
 | --- | --- | --- | --- | --- | --- |
-| Aerial | 49.7 | 49.7 | 49.7 | 47.1 | 13.1 |
-| Boat | 27.1 | 43.1 | 43.0 | 42.1 | 15.2 |
-| Crosswalk | 29.0 | 39.7 | 39.7 | 37.1 (M0 35.2) | 19.1 |
-| DrivingPOV | 36.2 | 42.5 | 42.5 | 33.9 | 15.7 |
-| FoodMarket | 27.7 | 37.5 | 37.7 | 32.4 | 18.0 |
-| RollerCoaster | 34.1 | 41.1 | 41.0 | 32.5 | 15.9 |
-| TunnelFlag | 15.5 | 22.5 | 24.2 | 21.7 | 20.2 |
+| Clip A | 49.7 | 49.7 | 49.7 | 47.1 | 13.1 |
+| Clip B | 27.1 | 43.1 | 43.0 | 42.1 | 15.2 |
+| Clip C | 29.0 | 39.7 | 39.7 | 37.1 (M0 35.2) | 19.1 |
+| Clip D | 36.2 | 42.5 | 42.5 | 33.9 | 15.7 |
+| Clip E | 27.7 | 37.5 | 37.7 | 32.4 | 18.0 |
+| Clip F | 34.1 | 41.1 | 41.0 | 32.5 | 15.9 |
+| Clip G | 15.5 | 22.5 | 24.2 | 21.7 | 20.2 |
 
 PSNR changes little; the gain is visible: the loop shapes on thin beams (the last one removed by the consistency term) and the glitch at a face outline are gone (crops reviewed 2026-11-27).
 
@@ -181,15 +181,15 @@ Quality: `mxl-frc-eval --deinterlace` splits each picture of a progressive clip 
 
 | Clip | Line average | Edge (S only) | Adaptive |
 | --- | --- | --- | --- |
-| Aerial | 33.24 | 33.17 | 36.60 |
-| Boat | 35.91 | 35.77 | 36.55 |
-| Crosswalk | 54.08 | 54.11 | 53.57 |
-| DrivingPOV | 38.70 | 38.61 | 38.64 |
-| FoodMarket | 44.44 | 44.40 | 44.28 |
-| RollerCoaster | 50.49 | 50.71 | 50.73 |
-| TunnelFlag | 38.10 | 38.50 | 38.49 |
+| Clip A | 33.24 | 33.17 | 36.60 |
+| Clip B | 35.91 | 35.77 | 36.55 |
+| Clip C | 54.08 | 54.11 | 53.57 |
+| Clip D | 38.70 | 38.61 | 38.64 |
+| Clip E | 44.44 | 44.40 | 44.28 |
+| Clip F | 50.49 | 50.71 | 50.73 |
+| Clip G | 38.10 | 38.50 | 38.49 |
 
-The clips are scaled down from 4K and therefore soft in the vertical: the line average alone reaches 33–54 dB. The adaptive path wins where the picture is still (Aerial +3.4 dB) and stays within 0.5 dB of the line average where everything moves. Diagonal edges look smooth and moving objects show no combing (lab crops, 2026-12-06). GPU time: 1.1–1.2 ms per field.
+The clips are scaled down from 4K and therefore soft in the vertical: the line average alone reaches 33–54 dB. The adaptive path wins where the picture is still (clip A +3.4 dB) and stays within 0.5 dB of the line average where everything moves. Diagonal edges look smooth and moving objects show no combing (lab crops, 2026-12-06). GPU time: 1.1–1.2 ms per field.
 
 ---
 
@@ -278,7 +278,7 @@ As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback
 | --- | --- |
 | 1080p59.94 → 50, motion, A4000-class GPU | 0 late output grains in 1 h at `FRC_DELAY_MS=50` (measured: 0 in 70 min, shared GPU; p99 16–20 ms, not the 8 ms first estimated) |
 | Same, one A16 GPU (lab) | informative only: 13–21 ms per picture (M1); in the MXL function 18 ms average, 25 ms max, real time with `FRC_DELAY_MS=80` (1 h, 0 late, M2) |
-| Other rate pairs, one A16 GPU (lab, `FRC_DELAY_MS=80`, 45 s each, Boat clip looped) | informative: see the table below |
+| Other rate pairs, one A16 GPU (lab, `FRC_DELAY_MS=80`, 45 s each, clip B looped) | informative: see the table below |
 | CPU of the process | < 0.5 core (upload, download, writer) |
 | Memory | < 1 GB host RSS, < 512 MB GPU memory |
 

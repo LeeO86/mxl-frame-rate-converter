@@ -17,7 +17,7 @@ First stable release. Everything below is new since the 0.1.0 test release (59.9
 
 - M0: CUDA engine (block search, phase correlation, candidate choice, median, cubic interpolation), exact 59.94 → 50 timing, v210 on CPU and GPU, `mxl-frc-eval`, unit and GPU tests.
 - M1 part 1: propagation passes with a capped smoothness term and a true vector median; removes the loop shapes on thin beams and the glitch at object outlines. `mxl-frc-eval --propagate/--smooth/--smooth-cap`.
-- M1 part 2: consistency of each vector with the block-search field; removes the last loop on thin lines (TunnelFlag +1.2 dB). `mxl-frc-eval --cons/--cons-cap`.
+- M1 part 2: consistency of each vector with the block-search field; removes the last loop on thin lines (clip G +1.2 dB). `mxl-frc-eval --cons/--cons-cap`.
 - M2: the MXL function `mxl-frame-rate-converter` (without NMOS): converter thread that reads the input pictures it needs from the input flow, TAI-paced 1080p50 writer, late fallback to blend, CPU blend without a GPU; config (env > file > defaults), REST, status page, metrics, probes, exit codes; `mxl-frc-labtool` (lab feed and grabber); image with libmxl; `Container` workflow to the private GHCR package.
 - M2 simplifications: GPU cache of 3 pictures instead of 6; the pipeline sets up its own counters.
 - M3: NMOS node (nmos-cpp): one IS-05 receiver for 1080p59.94 v210, the 1080p50 source, flow and sender, BCP-007-03 MXL transport, route saved and restored, registration and clean deregistration; `/readyz` waits for the registration; NMOS ids in `/api/v1/info`; `NMOS_TAGS` checked at start. AMWA tests (IS-04-01, IS-05-01, IS-05-02, BCP-007-03-01) in CI. `docker/docker-compose.demo.yaml`, `deploy/k8s/deployment.yaml`, `deploy/grafana/`, `deploy/prometheus/`.
