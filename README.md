@@ -57,7 +57,7 @@ All settings come from the environment, else from `FRC_CONFIG_FILE` (flat JSON; 
 | --- | --- | --- | --- |
 | `FRC_OUTPUT_RATE` | `50` | restart | Output rate: `23.98`, `24`, `25`, `29.97`, `30`, `50`, `59.94`, `60` (or a fraction such as `60000/1001`). A new rate is a new output flow |
 | `FRC_MODE` | `motion` | at once | `motion`, `blend` (mix of the two pictures) or `nearest` (the nearest picture, no new pictures) |
-| `FRC_DELAY_MS` | `50` | restart | Delay `D`, 40–200 ms, rounded up to whole output pictures; interlaced input adds two fields. 50 on an A4000-class GPU, 80 on an A16 (`docs/performance.md`) |
+| `FRC_DELAY_MS` | `50` | restart | Delay `D`, 40–200 ms, rounded up to whole output pictures; interlaced input adds two fields. 50 on an A4000-class GPU (80 for 59.94 or 60 output on a busy shared one), 80 on an A16 (`docs/performance.md`) |
 | `FRC_SNAP` | `0.02` | at once | Copy instead of interpolate when the phase is this close to an input picture |
 | `FRC_ZERO_BONUS` | `1.5` | at once | Bonus of the zero vector, so still areas stay still |
 | `FRC_GPU` | `0` | restart | CUDA device index |
