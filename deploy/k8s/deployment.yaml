@@ -127,6 +127,8 @@ apiVersion: v1
 kind: Service
 metadata:
   name: mxl-frame-rate-converter
+  labels:
+    app: mxl-frame-rate-converter   # deploy/monitoring/servicemonitor.yaml selects it by this label
 spec:
   selector:
     app: mxl-frame-rate-converter

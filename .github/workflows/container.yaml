@@ -1,7 +1,9 @@
 name: Container
 
-# Builds and pushes the image to ghcr.io/leeo86/mxl-frame-rate-converter (private while the
-# repository is private): nightly-dev from main, semver tags from v*.*.* tags.
+# Image publishing and releases (SPECIFICATION §11): main -> nightly-dev + git-<sha7>; a vX.Y.Z tag
+# -> X.Y.Z / X.Y / X, then the GitHub release with the CHANGELOG section, the image digest and the
+# deploy manifest (the common release workflow of the new media functions, as mxl-talktome-bridge).
+# Tags are never moved.
 on:
   push:
     branches: [main]
@@ -22,11 +24,18 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      image: ${{ steps.image.outputs.name }}
     steps:
       - name: Free disk space
         # As ci.yaml: the CUDA build image and nmos-cpp need more than the runner has free.
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
       - uses: actions/checkout@v4
+
+      - name: Image name (GHCR needs lower case)
+        id: image
+        run: echo "name=${REGISTRY}/${IMAGE_NAME,,}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v3
 
@@ -38,13 +47,21 @@ jobs:
 
       - id: version
         name: Image version
-        # A v* tag must match the version the binary reports (project VERSION in CMakeLists.txt).
+        # A v* tag must match the version the binary reports (project VERSION in CMakeLists.txt), the
+        # CHANGELOG must have its section, and a release image is never pushed twice.
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             tag="${GITHUB_REF#refs/tags/v}"
             cmake="$(sed -n 's/^project(mxl-frame-rate-converter VERSION \([0-9.]*\) .*/\1/p' CMakeLists.txt)"
             if [[ "$tag" != "$cmake" ]]; then
               echo "::error::tag v$tag does not match the CMake version $cmake"
+              exit 1
+            fi
+            grep -q "^## \[${tag}\]" CHANGELOG.md || { echo "::error file=CHANGELOG.md::no section '## [${tag}]'"; exit 1; }
+            if docker buildx imagetools inspect "${IMAGE}:${tag}" >/dev/null 2>&1; then
+              echo "::error::${IMAGE}:${tag} already exists; a release tag is never moved (tag a new version instead)"
               exit 1
             fi
             echo "version=$tag" >> "$GITHUB_OUTPUT"
@@ -55,24 +72,26 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ steps.image.outputs.name }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
             type=raw,value=nightly-dev,enable=${{ !startsWith(github.ref, 'refs/tags/') }}
             type=sha,prefix=git-
           flavor: |
             latest=false
           labels: |
             org.opencontainers.image.title=mxl-frame-rate-converter
-            org.opencontainers.image.description=Motion-compensated frame rate converter for MXL (1080p59.94 to 1080p50, CUDA)
+            org.opencontainers.image.description=Motion-compensated frame-rate converter and deinterlacer for MXL (1080p 23.98-60, 1080i50/59.94 in, CUDA)
             org.opencontainers.image.source=https://github.com/LeeO86/mxl-frame-rate-converter
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=MIT
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
             io.dmf.mxl.revision=218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
 
-      - uses: docker/build-push-action@v6
+      - id: build
+        uses: docker/build-push-action@v6
         with:
           context: .
           file: docker/Dockerfile
@@ -81,3 +100,46 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-and-push
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Release notes from CHANGELOG.md
+        env:
+          IMAGE: ${{ needs.build-and-push.outputs.image }}
+          DIGEST: ${{ needs.build-and-push.outputs.digest }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '
+            $0 ~ "^## \\[" v "\\]" { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::error file=CHANGELOG.md::no section '## [$version]' in CHANGELOG.md"
+            exit 1
+          fi
+          {
+            echo
+            echo "## Image"
+            echo
+            echo '```'
+            echo "${IMAGE}:${version}"
+            echo "${IMAGE}@${DIGEST}"
+            echo '```'
+          } >> notes.md
+          echo "${IMAGE}@${DIGEST}" > image-digest.txt
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md "${flags[@]}" image-digest.txt deploy/k8s/deployment.yaml deploy/monitoring/servicemonitor.yaml

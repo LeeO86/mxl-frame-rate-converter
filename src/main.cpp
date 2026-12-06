@@ -11,6 +11,9 @@
 #include "ops/metrics.hpp"
 #include "util/logging.hpp"
 #include "version.hpp"
+#if defined(FRC_HAS_UI)
+#include "ops/webui_generated.hpp"
+#endif
 
 #include <unistd.h>
 
@@ -112,6 +115,9 @@ int main(int argc, char** argv) {
                 shownMode = c.mode;
             }
         });
+#if defined(FRC_HAS_UI)
+        api.setIndex(std::string(frc::webui::indexHtml()));
+#endif
         frc::HttpServer http;
         try {
             pipeline.start();
@@ -130,6 +136,8 @@ int main(int argc, char** argv) {
         std::signal(SIGPIPE, SIG_IGN);
         frc::logInfo("ready", {{"web", config.webEnable ? std::to_string(config.webPort) : "off"}});
         for (int tick = 0; !gStop; ++tick) {
+            // The web UI's live view: the status on the WebSocket /api/v1/events, about 3 times a second.
+            if (config.webEnable && tick % 3 == 0) http.broadcast(api.statusJson());
             if (tick % 10 == 0) {
                 // A Query API lookup, once a second (readiness, §8).
                 nmosView.registered = node.registered();

@@ -1,5 +1,5 @@
 #pragma once
-// REST, probes, metrics and the status page (SPECIFICATION §8, §9).
+// REST, probes, metrics, the web UI and its live WebSocket (SPECIFICATION §8, §9).
 #include "app/state.hpp"
 #include "config/store.hpp"
 #include "ops/httpserver.hpp"
@@ -21,6 +21,9 @@ public:
     // Called after a config change with the new effective config (live keys apply at once).
     void onConfigApplied(std::function<void(const Config&)> callback) { applied_ = std::move(callback); }
 
+    // The web UI (one HTML file, embedded at build time). Without it, "/" shows a short notice.
+    void setIndex(std::string html) { index_ = std::move(html); }
+
     std::string statusJson() const;
     bool live() const;    // /livez
     bool ready() const;   // /readyz
@@ -37,6 +40,7 @@ private:
     BuildInfo build_;
     std::string stateDir_;
     std::function<void(const Config&)> applied_;
+    std::string index_;
 };
 
 }  // namespace frc

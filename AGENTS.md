@@ -8,6 +8,7 @@
 - Config precedence: environment > `FRC_CONFIG_FILE` (else `<FRC_STATE_DIR>/config.json`) > defaults. Invalid config exits 78; a port or another startup failure 75; SIGTERM 143.
 - Lab: `mxl-frc-labtool feed` gives a 1080p flow (59.94, or `--rate R`) from a raw clip or a synthetic scene, `grab` saves output grains (`ffmpeg -f v210 -video_size 1920x1080 -i file`).
 - NMOS: `src/nmos/node.cpp` (nmos-cpp, only with `FRC_WITH_NMOS`). AMWA tests run in CI with `tests/nmos/amwa.sh`; every non-Pass result must be listed with its reason in `tests/nmos/amwa-expected-off.json`.
+- Web UI: `web/` (Vue 3 + Vite, one HTML file), embedded at build time by `cmake/EmbedFile.cmake`; shared look and helpers come from mxl-talktome-bridge. It only uses the REST API and the WebSocket `/api/v1/events`.
 - Metrics prefix `mxl_frc_`. Ports 8200 (web) and 3352 (+1) NMOS.
 - Public repository later: no internal host names, addresses or organisation references.
 - Do not run an nmos-cpp registry on a shared lab network: its mDNS responder announces it and other nodes register to it.

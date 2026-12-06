@@ -1,0 +1,15 @@
+# Scrapes /metrics of the Service in deploy/k8s/deployment.yaml (Prometheus Operator).
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: mxl-frame-rate-converter
+  labels:
+    app: mxl-frame-rate-converter
+spec:
+  selector:
+    matchLabels:
+      app: mxl-frame-rate-converter
+  endpoints:
+    - port: web
+      path: /metrics
+      interval: 5s

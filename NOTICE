@@ -11,4 +11,9 @@ mxl-frame-rate-converter is MIT licensed (LICENSE). It includes or links:
 The logging, SHA-1, UUID, HTTP client and server, metrics, domain scan, NMOS id and NMOS node code (src/util,
 src/ops/httpserver.*, src/ops/metrics.*, src/domain, src/nmos), the AMWA test scripts (tests/nmos) and the
 deployment examples (docker/docker-compose.demo.yaml, deploy/) come from the author's sibling function
-mxl-scopes (MIT, Copyright (c) 2026 Adrian Hilber), changed for this project.
+mxl-scopes (MIT, Copyright (c) 2026 Adrian Hilber), changed for this project. The web UI's shared parts
+(web/src/style.css, api.js and store.js patterns, the Pill, IdCode, Segmented and OriginBadge components),
+cmake/EmbedFile.cmake and deploy/monitoring come from mxl-talktome-bridge (MIT, same author).
+
+The web UI (web/) is built with Vue (MIT), Vite (MIT) and vite-plugin-singlefile (MIT); the built page
+contains Vue.
