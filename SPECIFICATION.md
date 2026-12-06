@@ -1,7 +1,7 @@
 # mxl-frame-rate-converter — Specification
 
-Status: Draft v0.5 (0.1.0: 59.94 → 50; 0.2.0: any progressive rate pair, 1080i input)
-Repository: `LeeO86/mxl-frame-rate-converter` (private until the first test release)
+Status: 1.0 (1.0.0: any progressive rate pair, 1080i input; the 0.1.0 test release had 59.94 → 50)
+Repository: `LeeO86/mxl-frame-rate-converter`
 Aligns with: the media function guideline G1–G14 and the platform conventions as written out in `LeeO86/mxl-audio-mixer` SPECIFICATION Appendices A and B, and the siblings `LeeO86/mxl-scopes` (spec structure, CUDA notes), `mxl-color-corrector` (one input, one output, same raster), `mxl-multiviewer` (TAI-paced writer, flow re-open).
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119. Names that need a check before implementation are marked `TODO_`.
@@ -28,9 +28,9 @@ Design principles:
 | Stage | Release | Content |
 | --- | --- | --- |
 | 1 | 1.0 (normative) | 1080p59.94 → 1080p50, v210, progressive. Motion path on CUDA, blend fallback. NMOS, REST, metrics, status page |
-| 2 | 0.2 (done) | Any pair of the progressive rates 23.98 … 60 with the same raster (§2.1) |
+| 2 | 1.0.0 | Any pair of the progressive rates 23.98 … 60 with the same raster (§2.1) |
 | 2b | later (informative) | `video/v210a` (key converted with the same vectors) |
-| 3 | 0.2 (done) | Interlaced input (1080i50, 1080i59.94): motion-adaptive deinterlacing, then any output rate (§4.8) |
+| 3 | 1.0.0 | Interlaced input (1080i50, 1080i59.94): motion-adaptive deinterlacing, then any output rate (§4.8) |
 | 4 | later (informative) | Interlaced output; UHD; quality modes (more candidates, larger search) |
 
 Out of scope: audio, scaling, colour conversion, compressed flows, ST 2110 I/O.
@@ -282,7 +282,7 @@ As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback
 | CPU of the process | < 0.5 core (upload, download, writer) |
 | Memory | < 1 GB host RSS, < 512 MB GPU memory |
 
-Rate pairs on one A16 GPU (0.2, `mxl-frc-labtool feed --rate`, delay 80 ms; "ms" is per output picture, copies included):
+Rate pairs on one A16 GPU (1.0.0, `mxl-frc-labtool feed --rate`, delay 80 ms; "ms" is per output picture, copies included):
 
 | Pair | Interpolated / copied | ms avg / max | Late → blend | Late, repeated output |
 | --- | --- | --- | --- | --- |

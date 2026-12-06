@@ -5,7 +5,7 @@ Motion-compensated frame-rate converter and deinterlacer for [MXL](https://githu
 - Converts 1080p between any of the progressive rates 23.98, 24, 25, 29.97, 30, 50, 59.94 and 60. The first target, and the most measured case, is 59.94 → 50.
 - Deinterlaces 1080i50 and 1080i59.94 input, to any of those output rates.
 
-Status: test release 0.2.0 (private image `ghcr.io/leeo86/mxl-frame-rate-converter:0.2.0`): any progressive rate pair and 1080i input. 0.1.0 had 59.94 → 50 only. See `SPECIFICATION.md` (behaviour), `IMPLEMENTATION_PLAN.md` (what was measured, deviations) and `docs/performance.md` (speed per GPU, which delay to use).
+Status: 1.0.0, the first stable release (image `ghcr.io/leeo86/mxl-frame-rate-converter:1.0.0`): any progressive rate pair and 1080i input. The 0.1.0 test release had 59.94 → 50 only. See `SPECIFICATION.md` (behaviour), `IMPLEMENTATION_PLAN.md` (what was measured, deviations) and `docs/performance.md` (speed per GPU, which delay to use).
 
 ## How it works
 

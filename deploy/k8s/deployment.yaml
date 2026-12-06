@@ -32,7 +32,7 @@ spec:
         supplementalGroups: [1000]
       containers:
         - name: frc
-          image: ghcr.io/leeo86/mxl-frame-rate-converter:0.2.0
+          image: ghcr.io/leeo86/mxl-frame-rate-converter:1.0.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: web

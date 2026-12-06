@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.2.0 (2026-12-06, test release)
+## [1.0.0] - 2026-12-06
+
+First stable release. Everything below is new since the 0.1.0 test release (59.94 → 50 only).
 
 - Any pair of the progressive rates 23.98, 24, 25, 29.97, 30, 50, 59.94 and 60: the input rate comes from the flow, `FRC_OUTPUT_RATE` sets the output rate (restart; a new output flow). The delay is rounded up to whole output pictures, so pictures that fall on an input picture are exact copies (25 → 50 copies every second one, 50 → 25 only drops). NMOS receiver caps list all rates; the status page shows the formats and sets the output rate.
 - `mxl-frc-eval --step N` (rebuild N − 1 of N pictures) and `--coarse-range`; `mxl-frc-labtool feed --rate`.
