@@ -65,8 +65,44 @@ if(FRC_WITH_CUDA)
     # The MXL function itself (§2): needs libmxl.
     find_package(mxl CONFIG QUIET)
     if(mxl_FOUND)
-        add_executable(mxl-frame-rate-converter src/main.cpp src/mxlio/pipeline.cpp src/nmos/node.cpp)
+        # The Vue web UI (web/) as one HTML file in a generated header (as mxl-talktome-bridge). The
+        # image build makes web/dist/index.html in a Node stage; a local build runs npm when it is there.
+        option(FRC_USE_PREBUILT_WEBUI "Embed web/dist/index.html instead of running npm" OFF)
+        set(WEBUI_GENERATED ${CMAKE_CURRENT_BINARY_DIR}/generated/ops/webui_generated.hpp)
+        find_program(NPM_EXECUTABLE npm)
+        set(FRC_UI_SOURCE "")
+        set(WEBUI_HTML "")
+        if(FRC_USE_PREBUILT_WEBUI)
+            set(WEBUI_HTML ${CMAKE_CURRENT_SOURCE_DIR}/web/dist/index.html)
+            if(NOT EXISTS ${WEBUI_HTML})
+                message(FATAL_ERROR "FRC_USE_PREBUILT_WEBUI=ON but ${WEBUI_HTML} is missing")
+            endif()
+        elseif(NPM_EXECUTABLE AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/web/package-lock.json)
+            file(GLOB_RECURSE WEBUI_SOURCES CONFIGURE_DEPENDS web/src/* web/index.html web/package.json web/vite.config.js)
+            set(WEBUI_HTML ${CMAKE_CURRENT_SOURCE_DIR}/web/dist/index.html)
+            add_custom_command(
+                OUTPUT ${WEBUI_HTML}
+                COMMAND ${NPM_EXECUTABLE} ci --no-fund --no-audit
+                COMMAND ${NPM_EXECUTABLE} run build
+                WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/web
+                DEPENDS ${WEBUI_SOURCES}
+                COMMENT "Building the Vue web UI"
+                VERBATIM)
+        endif()
+        if(WEBUI_HTML)
+            add_custom_command(
+                OUTPUT ${WEBUI_GENERATED}
+                COMMAND ${CMAKE_COMMAND} -DINPUT=${WEBUI_HTML} -DOUTPUT=${WEBUI_GENERATED} -DVAR=indexHtml -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedFile.cmake
+                DEPENDS ${WEBUI_HTML} cmake/EmbedFile.cmake
+                COMMENT "Embedding the web UI")
+            set(FRC_UI_SOURCE ${WEBUI_GENERATED})
+        endif()
+
+        add_executable(mxl-frame-rate-converter src/main.cpp src/mxlio/pipeline.cpp src/nmos/node.cpp ${FRC_UI_SOURCE})
         target_link_libraries(mxl-frame-rate-converter PRIVATE frc-engine mxl::mxl)
+        if(FRC_UI_SOURCE)
+            target_compile_definitions(mxl-frame-rate-converter PRIVATE FRC_HAS_UI=1)
+        endif()
         target_compile_options(mxl-frame-rate-converter PRIVATE ${FRC_WARNINGS})
         if(FRC_WITH_NMOS)
             if(NOT NMOS_CPP_DIR)

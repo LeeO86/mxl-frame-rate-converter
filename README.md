@@ -26,7 +26,7 @@ Status: test release 0.2.0 (private image `ghcr.io/leeo86/mxl-frame-rate-convert
 | 1080i59.94 → 1080p50 | deinterlace, then motion interpolation | 100 ms |
 | 1080i50 → 1080p59.94 | deinterlace, then motion interpolation | 100 ms |
 
-Without a GPU the function still runs: plain blends instead of motion, line averages instead of the deinterlacer, and the status page says so.
+Without a GPU the function still runs: plain blends instead of motion, line averages instead of the deinterlacer, and the web UI says so.
 
 ## Quick start
 
@@ -47,11 +47,11 @@ curl -X PATCH -H 'Content-Type: application/json' \
        "transport_params":[{"mxl_domain_id":"<input domain id>","mxl_flow_id":"<input flow id>"}]}'
 ```
 
-The status page is on `http://<host>:8200/`.
+The web UI is on `http://<host>:8200/`.
 
 ## Settings
 
-All settings come from the environment, else from `FRC_CONFIG_FILE` (flat JSON; empty: `<FRC_STATE_DIR>/config.json`), else the defaults. The status page and `PUT /api/v1/config` change the file; keys set in the environment win and cannot be changed there. An invalid setting stops the process with exit code 78.
+All settings come from the environment, else from `FRC_CONFIG_FILE` (flat JSON; empty: `<FRC_STATE_DIR>/config.json`), else the defaults. The web UI and `PUT /api/v1/config` change the file; keys set in the environment win and cannot be changed there. An invalid setting stops the process with exit code 78.
 
 | Variable | Default | Applies | Meaning |
 | --- | --- | --- | --- |
@@ -79,7 +79,7 @@ All settings come from the environment, else from `FRC_CONFIG_FILE` (flat JSON; 
 | `NMOS_LABEL` | empty | restart | Node and device label |
 | `NMOS_HOST_ADDRESS` | first non-loopback IPv4 | restart | Address in the NMOS hrefs |
 | `NMOS_TAGS` | empty | restart | Tags on the node and the device, JSON (name → array of strings) |
-| `WEB_ENABLE`, `WEB_PORT` | `true`, `8200` | restart | Status page, REST, probes, metrics |
+| `WEB_ENABLE`, `WEB_PORT` | `true`, `8200` | restart | Web UI, REST, probes, metrics |
 | `LOG_LEVEL`, `LOG_FORMAT` | `info`, `json` | restart | `trace` … `error`; `json` or `text` |
 | `SHUTDOWN_TIMEOUT_S` | `10` | restart | Time limit for the shutdown |
 
@@ -93,7 +93,7 @@ All settings come from the environment, else from `FRC_CONFIG_FILE` (flat JSON; 
 
 | Port | Use |
 | --- | --- |
-| `WEB_PORT` (8200) | Status page, REST, `/livez`, `/readyz`, `/metrics` |
+| `WEB_PORT` (8200) | Web UI, REST, live WebSocket `/api/v1/events`, `/livez`, `/readyz`, `/metrics` |
 | `NMOS_PORT` (3352) | NMOS Node and Connection API (3353 reserved) |
 
 | Exit code | Meaning |
@@ -113,10 +113,20 @@ All settings come from the environment, else from `FRC_CONFIG_FILE` (flat JSON; 
 | GET | `/api/v1/config/export` | Settings and route as JSON |
 | POST | `/api/v1/config/import` | Takes an export back (`Content-Type: application/json`) |
 | GET | `/api/v1/config/env` | The settings as an env block |
+| GET (WebSocket) | `/api/v1/events` | The status (as `/api/v1/status`) about three times a second, for the web UI |
+| GET | `/metrics` | Prometheus metrics (below) |
 | GET | `/livez` | 200 while the converter and the writer run |
 | GET | `/readyz` | 200 when the output flow is written and the node is registered (with a registry) |
 
-The status page on `/` shows the input, the conversion, the converter, the output and the settings, and sets the mode and the output rate.
+## Web UI
+
+The web UI on `/` (Vue 3, built into the binary, the same look as the other media functions) has three tabs. It gets the status live over the WebSocket `/api/v1/events`, and polls every 2 s while the socket is down.
+
+- **Status:** the input (state, format, flow, age of the newest grain), what is converted and how (mode, deinterlacer, delay, GPU, time per picture), the output (format, pictures, late and repeated ones), health, and the counters with their share of the output.
+- **Settings:** the mode (applies at once), the output rate (with a "restart needed" hint while the saved rate is not the one that runs), every setting with its value, default, source (`ENV`, `FILE`, `DEFAULT`) and when it applies; settings not set by the environment can be edited and reset there. Export and import of the settings and the route.
+- **NMOS:** the node (registration, ids, address, activations), how routing works, and the receiver (with the routed input domain and flow) and the sender (with the output flow), with links to their IS-05 `active` documents.
+
+![Status tab](docs/screenshots/status.png)
 
 ## Metrics
 
@@ -138,15 +148,16 @@ Prometheus text on `/metrics`, prefix `mxl_frc_`:
 | `output_frames_total`, `output_frames_late_total`, `output_frames_repeated_total` | Output grains, late ones, repeated ones |
 | `nmos_registry_up`, `nmos_activations_total` | Registration, IS-05 activations |
 
-Plus the process metrics (CPU, memory, threads). `deploy/grafana/mxl-frame-rate-converter.json` is a dashboard; `deploy/prometheus/prometheus.yml` scrapes the demo.
+Plus the process metrics `process_cpu_seconds_total`, `process_start_time_seconds`, `process_resident_memory_bytes` and `process_open_fds`. `deploy/grafana/mxl-frame-rate-converter.json` is a dashboard; `deploy/prometheus/prometheus.yml` scrapes the demo.
 
 ## Platform and Kubernetes
 
 - **GPU:** one NVIDIA GPU (`nvidia.com/gpu: 1`, `NVIDIA_DRIVER_CAPABILITIES=compute,utility`). Interpolation takes 13–21 ms per picture on an A16 and about 11 ms on an A4000. Output at 59.94 or 60 with interpolation in most pictures (e.g. 50 → 59.94) needs the faster class; the A16 falls back to blend for about 8 % of the pictures there. Deinterlacing costs about 1.2 ms per field. GPU slots shared by time-slicing work (measured on an A4000 next to two other functions), with the delay as headroom.
 - **MXL:** the MXL root as a `hostPath` (or a tmpfs in the demo) at `MXL_DOMAIN_SCAN_PATH`; uid/gid 1000.
 - **State:** `/config` keeps `config.json` and `routes.json`; give it a volume so the route survives a new pod.
-- **Example:** `deploy/k8s/deployment.yaml` (pod network, probes, NMOS address from the pod IP).
-- **Image:** `ghcr.io/leeo86/mxl-frame-rate-converter`, private until the first public release; tags `X.Y.Z`, `X.Y`, `X` on a release, `nightly-dev` and `git-<sha>` from `main`. Label `io.dmf.mxl.revision` gives the MXL pin.
+- **Example:** `deploy/k8s/deployment.yaml` (Deployment and Service; pod network, probes, NMOS address from the pod IP).
+- **Monitoring:** `deploy/monitoring/servicemonitor.yaml` (Prometheus Operator) scrapes `/metrics` of that Service every 5 s; `deploy/grafana/mxl-frame-rate-converter.json` is the dashboard.
+- **Image:** `ghcr.io/leeo86/mxl-frame-rate-converter`; tags `X.Y.Z`, `X.Y`, `X` on a release, `nightly-dev` and `git-<sha>` from `main`. Label `io.dmf.mxl.revision` gives the MXL pin. A `vX.Y.Z` tag builds the image and creates the GitHub release with the CHANGELOG section, `image-digest.txt` and the deploy manifests.
 
 ## Run a demo
 
@@ -156,17 +167,20 @@ Plus the process metrics (CPU, memory, threads). `deploy/grafana/mxl-frame-rate-
 docker compose -f docker/docker-compose.demo.yaml up
 ```
 
+Then open the web UI at `http://127.0.0.1:8200/` and Grafana at `http://127.0.0.1:3000/`.
+
 ## Build and test
 
 Needs the CUDA toolkit 12, CMake ≥ 3.24 and Ninja. Or use Docker:
 
 ```sh
-docker build -t mxl-frc:dev -f docker/Dockerfile .                       # also runs the unit tests
+docker build -t mxl-frc:dev -f docker/Dockerfile .                       # web UI, app, unit tests
 docker run --rm --gpus all --entrypoint gpu-tests mxl-frc:dev             # GPU tests
 ```
 
 - `mxl-frc-eval` measures quality and speed on a raw `yuv422p10le` 1080p clip at 59.94 or 60 frames per second (`ffmpeg -i clip.mov -pix_fmt yuv422p10le -f rawvideo clip.yuv`), or `--synthetic`. It drops every second picture (`--step N`: keeps every Nth), rebuilds it, and prints the PSNR of the motion path and of a plain blend, and the GPU time. `--deinterlace` splits the pictures into fields, rebuilds them and compares line average, edge-only and adaptive deinterlacing.
 - `mxl-frc-labtool feed` writes a 1080p flow (59.94, or `--rate R`; `--interlaced tff|bff` for 1080i at field rate R) from a raw clip (looped) or a synthetic scene; `grab` saves output grains to a file (`ffmpeg -f v210 -video_size 1920x1080 -i file`).
+- The web UI lives in `web/` (`npm ci && npm run dev` for work on it; `npm run build` makes `web/dist/index.html`). A local CMake build embeds it when npm is installed; `-DFRC_USE_PREBUILT_WEBUI=ON` embeds an existing `web/dist/index.html` (the image does that); without either, `/` shows a short notice and the API still works.
 - The AMWA NMOS tests run in CI (`tests/nmos/amwa.sh`).
 
 ## Limitations

@@ -6,6 +6,9 @@
 - `mxl-frc-eval --step N` (rebuild N − 1 of N pictures) and `--coarse-range`; `mxl-frc-labtool feed --rate`.
 - Interlaced input (1080i50, 1080i59.94, top or bottom field first): every field becomes a full picture with a motion-adaptive deinterlacer on the GPU (1.2 ms per field on an A16), then the rate conversion runs at the field rate. The delay grows by two fields. Without a GPU: line average on the CPU. NMOS receiver caps for 1080i; status `deinterlace`, metric `fields_deinterlaced_total`. `mxl-frc-eval --deinterlace`, `mxl-frc-labtool feed --interlaced tff|bff`.
 - Status `converter.conversion` (e.g. `1080i59.94 → 1080p50`), metric `conversion{input,output,deinterlace}`, a `conversion` log line when an input opens.
+- Web UI: a Vue 3 single-file page built into the binary (as the sibling functions), with the tabs Status, Settings (mode, output rate with a restart hint, all settings with source, edit and reset, export and import) and NMOS (node, receiver and sender, routed input). Live status over the WebSocket `/api/v1/events`. Replaces the hand-written status page.
+- `deploy/monitoring/servicemonitor.yaml` (Prometheus Operator); the example Service has the `app` label it selects.
+- Release workflow: a `vX.Y.Z` tag checks the CMake version and the CHANGELOG section, builds the image (tags `X.Y.Z`, `X.Y`, `X`) and creates the GitHub release with the CHANGELOG section, `image-digest.txt` and the deploy manifests.
 - README rewritten to the level of the sibling functions: how it works, delays per case, settings, inputs and output, ports, exit codes, API, metrics, platform and Kubernetes hints, demo, build and test, limitations.
 
 ## 0.1.0 (2026-11-29, test release)

@@ -3,6 +3,14 @@
 # (also the io.dmf.mxl.revision label). NMOS_CPP_REF is the nmos-cpp pin of the sibling functions.
 ARG CUDA_VERSION=12.6.3
 
+# The web UI (Vue 3 + Vite) as one HTML file, embedded into the binary.
+FROM node:22-bookworm AS webui
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-fund --no-audit
+COPY web/ ./
+RUN npm run build
+
 FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu24.04 AS build
 ARG MXL_REF=218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
 ARG NMOS_CPP_REF=fe303849527394b03bdedc8f161f377fe458bb62
@@ -46,8 +54,10 @@ COPY src/ src/
 COPY tools/ tools/
 COPY tests/ tests/
 COPY third_party/ third_party/
+COPY cmake/ cmake/
+COPY --from=webui /web/dist web/dist
 RUN cmake -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFRC_MXL_REVISION="${MXL_REF}" \
-        -DFRC_WITH_NMOS=ON -DNMOS_CPP_DIR=/opt/nmos-cpp/Development \
+        -DFRC_WITH_NMOS=ON -DNMOS_CPP_DIR=/opt/nmos-cpp/Development -DFRC_USE_PREBUILT_WEBUI=ON \
         -DCMAKE_PREFIX_PATH="/opt/mxl;/tmp/mxl/build/vcpkg_installed/x64-linux" \
     && cmake --build /build -j"$(nproc)" \
     && /build/unit-tests
