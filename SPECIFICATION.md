@@ -1,6 +1,6 @@
 # mxl-frame-rate-converter — Specification
 
-Status: Draft v0.4 (0.1.0 released: 59.94 → 50; 0.2: any progressive rate pair)
+Status: Draft v0.5 (0.1.0 released: 59.94 → 50; 0.2: any progressive rate pair, 1080i input)
 Repository: `LeeO86/mxl-frame-rate-converter` (private until the first test release)
 Aligns with: the media function guideline G1–G14 and the platform conventions as written out in `LeeO86/mxl-audio-mixer` SPECIFICATION Appendices A and B, and the siblings `LeeO86/mxl-scopes` (spec structure, CUDA notes), `mxl-color-corrector` (one input, one output, same raster), `mxl-multiviewer` (TAI-paced writer, flow re-open).
 
@@ -12,7 +12,7 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119
 
 `mxl-frame-rate-converter` reads one MXL video flow at one frame rate and writes one MXL video flow at another frame rate. It builds the missing in-between pictures with motion compensation on an NVIDIA GPU, so moving pictures do not show the double images of a plain blend.
 
-Formats: 1080p `video/v210`, any pair of the progressive rates 23.98, 24, 25, 29.97, 30, 50, 59.94 and 60. The input rate comes from the input flow, the output rate from `FRC_OUTPUT_RATE`. The first target, and the most measured case, is **1080p59.94 in, 1080p50 out**.
+Formats: 1080p `video/v210`, any pair of the progressive rates 23.98, 24, 25, 29.97, 30, 50, 59.94 and 60, and 1080i50 or 1080i59.94 input, deinterlaced to full pictures at the field rate first (§4.8). The input rate comes from the input flow, the output rate from `FRC_OUTPUT_RATE`. The first target, and the most measured case, is **1080p59.94 in, 1080p50 out**.
 
 Design principles:
 
@@ -30,7 +30,8 @@ Design principles:
 | 1 | 1.0 (normative) | 1080p59.94 → 1080p50, v210, progressive. Motion path on CUDA, blend fallback. NMOS, REST, metrics, status page |
 | 2 | 0.2 (done) | Any pair of the progressive rates 23.98 … 60 with the same raster (§2.1) |
 | 2b | later (informative) | `video/v210a` (key converted with the same vectors) |
-| 3 | later (informative) | Interlaced input or output; UHD; quality modes (more candidates, larger search) |
+| 3 | 0.2 (done) | Interlaced input (1080i50, 1080i59.94): motion-adaptive deinterlacing, then any output rate (§4.8) |
+| 4 | later (informative) | Interlaced output; UHD; quality modes (more candidates, larger search) |
 
 Out of scope: audio, scaling, colour conversion, compressed flows, ST 2110 I/O.
 
@@ -65,7 +66,7 @@ Out of scope: audio, scaling, colour conversion, compressed flows, ST 2110 I/O.
 - Input picture `k` has the time `tin(k) = k × Tin` (TAI, MXL grain index; `Tin` = 1 / input rate, e.g. 1001 / 60000 s). Output picture `n` has `tout(n) = n × Tout` (e.g. 1 / 50 s). All arithmetic is on exact fractions, so there is no drift.
 - The fixed conversion delay `D` (`FRC_DELAY_MS`, §7) is rounded up to whole output pictures, `D = m × Tout`. The output picture `n` shows the scene at the time `s = tout(n − m)`. The converter takes the input pictures `A = floor(s / Tin)` and `B = A + 1`, and the phase `α = (s − tin(A)) / Tin`, 0 ≤ α < 1.
 - Why rounded: output pictures that fall exactly on an input picture then get `α = 0` and are exact copies. 25 → 50 copies every second picture and builds the others at `α = 0.5`; 50 → 25 only drops pictures; equal rates pass the pictures through, `D` later. With 50 ms at 50p the delay is 60 ms.
-- `B` must be in the ring, so `D` MUST be at least one input frame plus the processing time. Default 50 ms. Only `A` and `B` are used; the neighbours `P = A − 1` and `N = B + 1` stay in the ring in case a later version handles occlusion (§4.5).
+- `B` must be in the ring, so `D` MUST be at least one input frame plus the processing time. Default 50 ms. For interlaced input the input pictures are the fields, and the deinterlacer also needs the two fields after `B` (§4.8): `D` grows by two fields (40 ms at 50i) before the rounding. Only `A` and `B` are used; the neighbours `P = A − 1` and `N = B + 1` stay in the ring in case a later version handles occlusion (§4.5).
 - 59.94 → 50 gives five output pictures for every six input pictures (exactly: 50 × 1001 / 60000). So each input pair is used at most once, and about one pair in six is not used. The motion search runs only for the pairs that are used. Upconversion (e.g. 25 → 50, 50 → 59.94) uses a pair once or more; downconversion with a whole ratio (50 → 25) never interpolates.
 - When `α` is within `FRC_SNAP` (default 0.02) of 0 or 1, the output is a copy of the nearest input picture (no interpolation).
 - Grain time of the output (open question 1): the output grain `n` is committed at `tout(n)` and carries the index `n`, its content shows the scene at `tout(n) − D`. Video is then `D` late against audio of the same time. The delay is reported in `/api/v1/status` and as a metric, so the platform can delay audio by the same amount.
@@ -163,11 +164,38 @@ PSNR changes little; the gain is visible: the loop shapes on thin beams (the las
 
 The test clips are not in this repository (their licence does not allow it). The CI uses synthetic moving pictures (§13).
 
+### 4.8 Deinterlacing (interlaced input)
+
+MXL stores an interlaced flow as fields: one grain is one field (540 lines), at twice the frame rate of the flow definition; grain `2k` is the first field of frame `k` (the top field for `interlaced_tff`, the bottom field for `interlaced_bff`). The converter makes every field a full 1080-line picture at the time of that field, and then works on these pictures as on progressive input at the field rate (§2.1). 1080i50 to 1080p50 is then a deinterlacer alone; 1080i59.94 to 1080p50 adds the rate conversion.
+
+For field `k`, with the fields `k−2 … k+2` on the GPU (a cache of 8 fields, each uploaded once):
+- The lines of field `k` are copied.
+- Each missing line gets two estimates:
+  - **T (from time):** the mean of the same line in fields `k−1` and `k+1` (they have the other parity). Right where the picture is still, with the full vertical detail.
+  - **S (from space):** the mean of the lines above and below in field `k`, along the edge direction that matches best (slants up to ±2 px per line, cost over 3 pixels). A slant is taken only on a real edge (the vertical costs at least 40 codes) and only when it costs less than 0.2 × the vertical. The result is clamped between the pixels just above and below, so a wrong slant on fine texture cannot invent a value.
+- **Motion:** the largest of `|k−1 − k+1|` at the line and the differences of fields `k−2` and `k+2` against field `k` at the lines above and below, then the largest value in a window of 3 lines × 3 pixels. The mix weight goes from 0 (motion ≤ 8 codes: T) to 1 (motion ≥ 32 codes: S). Chroma uses the luma motion; its slants are ±1 px.
+- A missing neighbour field (a gap, or not there in time) leaves the missing lines to S.
+- Without a GPU, the CPU builds the missing lines as the average of the lines above and below (line average), then blends as in §4.6.
+
+Quality: `mxl-frc-eval --deinterlace` splits each picture of a progressive clip into the field of its parity (picture `k` keeps its even lines when `k` is even), rebuilds the full pictures and compares them with the real ones. Public 60p test clips, 37 tests each, one A16 GPU, PSNR (luma) in dB:
+
+| Clip | Line average | Edge (S only) | Adaptive |
+| --- | --- | --- | --- |
+| Aerial | 33.24 | 33.17 | 36.60 |
+| Boat | 35.91 | 35.77 | 36.55 |
+| Crosswalk | 54.08 | 54.11 | 53.57 |
+| DrivingPOV | 38.70 | 38.61 | 38.64 |
+| FoodMarket | 44.44 | 44.40 | 44.28 |
+| RollerCoaster | 50.49 | 50.71 | 50.73 |
+| TunnelFlag | 38.10 | 38.50 | 38.49 |
+
+The clips are scaled down from 4K and therefore soft in the vertical: the line average alone reaches 33–54 dB. The adaptive path wins where the picture is still (Aerial +3.4 dB) and stays within 0.5 dB of the line average where everything moves. Diagonal edges look smooth and moving objects show no combing (lab crops, 2026-12-06). GPU time: 1.1–1.2 ms per field.
+
 ---
 
 ## 5. Inputs
 
-- One video receiver (BCP-004-01 caps): `video/v210`, progressive, 1920×1080, grain rate any of 24000/1001, 24, 25, 30000/1001, 30, 50, 60000/1001, 60.
+- One video receiver (BCP-004-01 caps, two constraint sets): `video/v210`, 1920×1080, progressive at any of 24000/1001, 24, 25, 30000/1001, 30, 50, 60000/1001, 60; or `interlaced_tff`/`interlaced_bff` at 25 or 30000/1001 (NMOS gives the frame rate; MXL's grains are the fields, §4.8).
 - IS-05 as mxl-multiviewer §4.2: an activation with UUIDs is accepted even if the flow is not there yet (`waiting`, backoff 250 ms → 5 s); `master_enable: false` stops the reader (`not_routed`); the route is saved in `<FRC_STATE_DIR>/routes.json` and restored at start.
 - Another format or rate → `format_mismatch`, the output shows black and counts it.
 
@@ -219,7 +247,7 @@ The sibling set, with these defaults: `MXL_DOMAIN_SCAN_PATH` `/Volumes/mxl`, `MX
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/api/v1/info` | version, MXL revision, GPU name and driver, CUDA version, NMOS node, device, receiver and sender ids |
-| GET | `/api/v1/status` (also `/statusz`) | input, output, converter (mode, effective mode, delay, ms per picture), NMOS |
+| GET | `/api/v1/status` (also `/statusz`) | input (state, format such as `1080i50`), output (format), converter (mode, effective mode, delay, `deinterlace`: `motion_adaptive`, `line_average` or empty, fields deinterlaced, ms per picture), NMOS |
 | GET/PUT | `/api/v1/config` | flat key update; `restart_required` |
 | GET | `/api/v1/config/export`, POST `/api/v1/config/import`, GET `/api/v1/config/env` | as the siblings |
 
@@ -229,7 +257,7 @@ Probes: `/livez` 200 while the converter and writer heartbeats are younger than 
 
 ## 9. Metrics
 
-Prefix `mxl_frc_`: `info{version,mxl_revision,gpu}`, `mode{mode,reason}`, `input_state{state}`, `input_grains_total`, `input_resyncs_total`, `pairs_estimated_total`, `pairs_missing_total`, `frames_interpolated_total`, `frames_copied_total`, `frames_fallback_total{reason}`, `convert_seconds` (histogram; buckets 2, 4, 8, 12, 16, 20, 30, 50 ms), `delay_seconds` (gauge), `output_frames_total`, `output_frames_late_total`, `output_frames_repeated_total`, `nmos_registry_up`, `nmos_activations_total`.
+Prefix `mxl_frc_`: `info{version,mxl_revision,gpu}`, `mode{mode,reason}`, `input_state{state}`, `input_grains_total`, `input_resyncs_total`, `pairs_estimated_total`, `pairs_missing_total`, `frames_interpolated_total`, `frames_copied_total`, `fields_deinterlaced_total`, `frames_fallback_total{reason}`, `convert_seconds` (histogram; buckets 2, 4, 8, 12, 16, 20, 30, 50 ms), `delay_seconds` (gauge), `output_frames_total`, `output_frames_late_total`, `output_frames_repeated_total`, `nmos_registry_up`, `nmos_activations_total`.
 
 ## 10. Process lifecycle
 
@@ -271,7 +299,7 @@ Output at 59.94 or 60 with interpolation in most pictures needs a faster GPU tha
 ## 13. Testing
 
 - **Unit (no GPU, no libmxl):** timing (α and pair choice for 59.94 → 50 over a long stretch: every output time once, five out per six in, no drift after 24 h of indexes; every pair of supported rates at TAI-sized indexes; exact copies and drops for whole ratios), rate parsing and names, v210 pack and unpack, CPU blend and black, config and its store, routes, REST and probes.
-- **GPU (skips with exit 77 without a GPU):** synthetic moving textures (pan, two objects crossing, still areas): motion above 40 dB and at least 10 dB better than blend, a still picture stays bit-exact, α = 0 gives `A`.
+- **GPU (skips with exit 77 without a GPU):** synthetic moving textures (pan, two objects crossing, still areas): motion above 40 dB and at least 10 dB better than blend, a still picture stays bit-exact, α = 0 gives `A`; deinterlacing: a still picture split into fields comes back bit-exact, one field alone gives more than 30 dB.
 - **Lab:** `mxl-frc-eval` on the test clips (§4.7) after every change to the engine, plus a visual check of crops (thin lines, picture border, crossing objects). 1 h run on the lab host with `mxl-frc-labtool feed` as the source (a test clip, looped) and `mxl-frc-labtool grab` for a look at the output. Routing with IS-05 (activate, disable, restart restores the route).
 - **NMOS (CI):** AMWA nmos-testing IS-04-01, IS-05-01, IS-05-02 and BCP-007-03-01 against the node in the image, with an nmos-cpp registry and DNS-SD off (`tests/nmos/amwa.sh`). Every result that is not Pass is listed with its reason in `tests/nmos/amwa-expected-off.json`; any other result fails the job. After the last suite the node must be gone from the registry. Never in the lab: the registry's mDNS responder would announce itself there.
 
