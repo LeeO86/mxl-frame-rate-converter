@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <vector>
 
 namespace frc {
 
@@ -80,6 +81,20 @@ void v210Blend(const uint8_t* a, const uint8_t* b, float wb, uint8_t* dst, size_
             out |= ((va * ka + vb * kb + 128) >> 8) << s;
         }
         pd[i] = out;
+    }
+}
+
+void v210FieldToFrame(const uint8_t* field, bool top, int width, uint8_t* dst, size_t stride, int height) {
+    const int fh = height / 2, off = top ? 0 : 1, cw = width / 2;
+    for (int j = 0; j < fh; ++j) std::memcpy(dst + (size_t)(2 * j + off) * stride, field + (size_t)j * stride, stride);
+    std::vector<uint16_t> ay(width), acb(cw), acr(cw), by(width), bcb(cw), bcr(cw);
+    for (int y = 1 - off; y < height; y += 2) {
+        const int ja = std::max(0, (y - 1 - off) / 2), jb = std::min(fh - 1, (y + 1 - off) / 2);
+        v210Unpack(field + (size_t)ja * stride, stride, width, 1, ay.data(), acb.data(), acr.data());
+        v210Unpack(field + (size_t)jb * stride, stride, width, 1, by.data(), bcb.data(), bcr.data());
+        for (int x = 0; x < width; ++x) ay[x] = (uint16_t)((ay[x] + by[x] + 1) / 2);
+        for (int x = 0; x < cw; ++x) { acb[x] = (uint16_t)((acb[x] + bcb[x] + 1) / 2); acr[x] = (uint16_t)((acr[x] + bcr[x] + 1) / 2); }
+        v210Pack(ay.data(), acb.data(), acr.data(), width, 1, dst + (size_t)y * stride, stride);
     }
 }
 

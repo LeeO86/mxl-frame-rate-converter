@@ -69,3 +69,32 @@ TEST_CASE("v210: black and CPU blend") {
     frc::v210Blend(a.data(), b.data(), 0.f, out.data(), st, h);
     CHECK(out == a);
 }
+
+TEST_CASE("v210: a field to a picture (CPU line average)") {
+    const int w = 48, h = 6, fh = 3, cw = w / 2;
+    const size_t stride = frc::v210Stride(w);
+    std::vector<uint16_t> y(w * fh), cb(cw * fh), cr(cw * fh);
+    for (int j = 0; j < fh; ++j) {
+        for (int x = 0; x < w; ++x) y[j * w + x] = (uint16_t)(100 + 200 * j);
+        for (int x = 0; x < cw; ++x) { cb[j * cw + x] = 512; cr[j * cw + x] = (uint16_t)(400 + 100 * j); }
+    }
+    std::vector<uint8_t> field(stride * fh), frame(stride * h);
+    frc::v210Pack(y.data(), cb.data(), cr.data(), w, fh, field.data(), stride);
+    std::vector<uint16_t> oy(w * h), ocb(cw * h), ocr(cw * h);
+    // top field: rows 0, 2, 4 are the field; 1 and 3 averages; 5 (last) repeats row 4
+    frc::v210FieldToFrame(field.data(), true, w, frame.data(), stride, h);
+    frc::v210Unpack(frame.data(), stride, w, h, oy.data(), ocb.data(), ocr.data());
+    CHECK(oy[0 * w] == 100);
+    CHECK(oy[1 * w] == 200);
+    CHECK(oy[2 * w] == 300);
+    CHECK(oy[3 * w] == 400);
+    CHECK(oy[5 * w] == 500);
+    CHECK(ocr[1 * cw] == 450);
+    // bottom field: rows 1, 3, 5 are the field; row 0 repeats row 1
+    frc::v210FieldToFrame(field.data(), false, w, frame.data(), stride, h);
+    frc::v210Unpack(frame.data(), stride, w, h, oy.data(), ocb.data(), ocr.data());
+    CHECK(oy[0 * w] == 100);
+    CHECK(oy[1 * w] == 100);
+    CHECK(oy[2 * w] == 200);
+    CHECK(oy[5 * w] == 500);
+}
