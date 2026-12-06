@@ -113,6 +113,21 @@ Step 2, deinterlacing 1080i50 / 1080i59.94 (SPECIFICATION §4.8):
 - Lab (A16, delay 80 ms, Boat clip as fields from `mxl-frc-labtool feed --interlaced`): 1080i50 tff → 1080p50 and bff → 1080p50, 1080i59.94 → 1080p59.94: every output picture is a deinterlaced field, delay 120 / 117 ms, 4.1–4.3 ms average and 8.4 ms max per picture, 0 late, 0 repeated, 0 missing. Crops: no combing on the moving boat, smooth slanted edges.
 - Open: no real interlaced camera material in the lab; the test fields come from progressive clips.
 
+Step 3, interlaced input with rate conversion (SPECIFICATION §2.1, §4.8, §8, §9):
+- Nothing new in the media path (the fields become pictures at the field rate, then step 1 runs); new: `conversion` in the status and as a metric, a `conversion` log line, and the fields are fetched and uploaded before the time per picture is taken (it counted the wait for the later fields: 40 ms for 1080i50 → 1080p25, which only copies; now 3.7 ms).
+- Lab (A16, `FRC_DELAY_MS=80`, Boat clip as fields, 45 s each; the delay includes the two fields):
+
+  | Run | Delay | Interpolated / copied | ms avg / max | Late → blend | Late, repeated output |
+  | --- | --- | --- | --- | --- | --- |
+  | 1080i59.94 → 1080p50 | 120 ms | 96 % / 4 % | 18.2 / 24.5 | 0 | 0, 0 |
+  | 1080i50 → 1080p59.94 | 133 ms | 96 % / 4 % | 16.1 / 25.5 | 244 of 2,683 (9 %) | 0, 5 |
+  | 1080i50 → 1080p25 | 120 ms | 0 % / 100 % | 3.7 / 7.0 | 0 | 0, 1 (start) |
+  | 1080i59.94 → 1080p23.98 | 125 ms | 50 % / 50 % | 11.5 / 24.9 | 0 | 0, 1 (start) |
+  | 1080i50 → 1080p50 | 120 ms | 0 % / 100 % | 3.5 / 7.1 | 0 | 0, 1 (start) |
+  | 1080i50 → 1080p50, no GPU | 120 ms | line average + copy | 14.8 / 27.4 | 0 | 0, 0 |
+
+- 59.94p output with interpolation is too much for the A16, as for progressive input (step 1). Crop of 1080i59.94 → 1080p50 (Crosswalk): no combing, no double images. `mxl_frc_conversion{input="1080i59.94",output="1080p23.98",deinterlace="motion_adaptive"} 1` as expected.
+
 ## Deviations
 
 1. 1.0 uses only the pictures A and B (§2.1, §4). The prototype's one-sided occlusion errors needed P and N but made the result worse, so they are off; P and N return with the occlusion work of M1. Minimum delay drops to one input frame plus processing; default 50 ms.

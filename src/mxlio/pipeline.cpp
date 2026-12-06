@@ -215,6 +215,7 @@ struct Pipeline::Impl {
         InputFormat fmt;
         size_t grainBytes = kBytes;     // a frame, or a field (half the rows)
         std::vector<uint8_t> cpuA(kBytes), cpuB(kBytes);   // CPU path: fields made into frames
+        Labels convLabels;              // the conversion metric's labels now set (§9)
 
         auto closeReader = [&] {
             if (reader) mxlReleaseFlowReader(instance, reader);
@@ -304,6 +305,17 @@ struct Pipeline::Impl {
                     cv.delayMs = (int)((delayNs + 500000) / 1000000);
                     cv.deinterlace = !fmt.interlaced ? "" : engine ? "motion_adaptive" : "line_average";
                     metrics.set("delay_seconds", {}, delayNs / 1e9);
+                    // What runs, for the status and the metric conversion{input,output,deinterlace}.
+                    const std::string inName = formatName(kH, src, fmt.interlaced), outName = formatName(kH, out, false);
+                    cv.conversion = inName + " → " + outName;
+                    const Labels labels{{"input", inName}, {"output", outName}, {"deinterlace", cv.deinterlace}};
+                    if (labels != convLabels) {
+                        if (!convLabels.empty()) metrics.remove("conversion", convLabels);
+                        metrics.set("conversion", labels, 1);
+                        convLabels = labels;
+                    }
+                    logInfo("conversion", {{"input", inName}, {"output", outName}, {"deinterlace", cv.deinterlace.empty() ? "none" : cv.deinterlace},
+                                           {"delay_ms", std::to_string(cv.delayMs)}});
                 }
                 in.format = problem.empty() ? formatName(kH, src, fmt.interlaced) : "";
                 backoff = 250;
@@ -446,6 +458,20 @@ struct Pipeline::Impl {
                 else { nextN = n + 1; publish(); continue; }
             }
             if (mxlGetTime() >= deadline) { nextN = n + 1; publish(); continue; }   // too late: the writer repeats
+            // Interlaced: fetch and upload the fields the deinterlacer needs first, so the time per
+            // picture below counts the GPU work, not the wait for the later fields.
+            if (fmt.interlaced && engine) {
+                auto haveFrame = [&](uint64_t idx) {
+                    return std::any_of(slots.begin(), slots.end(), [&](const GpuSlot& g) { return g.idx == (int64_t)idx; });
+                };
+                auto warm = [&](uint64_t idx, const uint8_t* payload) {
+                    if (haveFrame(idx)) return;
+                    for (int64_t d = -2; d <= 2; ++d)
+                        if ((int64_t)idx + d >= 0) fieldSlot(idx + d, d == 0 ? payload : nullptr);
+                };
+                if (kind != Kind::CopyB) warm(ia, pa);
+                if (kind != Kind::CopyA) warm(ib, pb);
+            }
 
             const auto t0 = std::chrono::steady_clock::now();
             Out& out = outbox[n % kOutbox];

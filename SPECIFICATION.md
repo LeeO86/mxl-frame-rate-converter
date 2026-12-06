@@ -247,7 +247,7 @@ The sibling set, with these defaults: `MXL_DOMAIN_SCAN_PATH` `/Volumes/mxl`, `MX
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/api/v1/info` | version, MXL revision, GPU name and driver, CUDA version, NMOS node, device, receiver and sender ids |
-| GET | `/api/v1/status` (also `/statusz`) | input (state, format such as `1080i50`), output (format), converter (mode, effective mode, delay, `deinterlace`: `motion_adaptive`, `line_average` or empty, fields deinterlaced, ms per picture), NMOS |
+| GET | `/api/v1/status` (also `/statusz`) | input (state, format such as `1080i50`), output (format), converter (`conversion` such as `1080i59.94 → 1080p50`, mode, effective mode, delay, `deinterlace`: `motion_adaptive`, `line_average` or empty, fields deinterlaced, ms per picture), NMOS |
 | GET/PUT | `/api/v1/config` | flat key update; `restart_required` |
 | GET | `/api/v1/config/export`, POST `/api/v1/config/import`, GET `/api/v1/config/env` | as the siblings |
 
@@ -257,7 +257,7 @@ Probes: `/livez` 200 while the converter and writer heartbeats are younger than 
 
 ## 9. Metrics
 
-Prefix `mxl_frc_`: `info{version,mxl_revision,gpu}`, `mode{mode,reason}`, `input_state{state}`, `input_grains_total`, `input_resyncs_total`, `pairs_estimated_total`, `pairs_missing_total`, `frames_interpolated_total`, `frames_copied_total`, `fields_deinterlaced_total`, `frames_fallback_total{reason}`, `convert_seconds` (histogram; buckets 2, 4, 8, 12, 16, 20, 30, 50 ms), `delay_seconds` (gauge), `output_frames_total`, `output_frames_late_total`, `output_frames_repeated_total`, `nmos_registry_up`, `nmos_activations_total`.
+Prefix `mxl_frc_`: `info{version,mxl_revision,gpu}`, `conversion{input,output,deinterlace}` (1 for what runs, set when an input opens), `mode{mode,reason}`, `input_state{state}`, `input_grains_total`, `input_resyncs_total`, `pairs_estimated_total`, `pairs_missing_total`, `frames_interpolated_total`, `frames_copied_total`, `fields_deinterlaced_total`, `frames_fallback_total{reason}`, `convert_seconds` (histogram; buckets 2, 4, 8, 12, 16, 20, 30, 50 ms), `delay_seconds` (gauge), `output_frames_total`, `output_frames_late_total`, `output_frames_repeated_total`, `nmos_registry_up`, `nmos_activations_total`.
 
 ## 10. Process lifecycle
 
