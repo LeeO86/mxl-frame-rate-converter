@@ -10,7 +10,7 @@ const info = computed(() => live.info || {});
 const route = computed(() => live.status?.input?.route || {});
 const port = computed(() => setting("NMOS_PORT")?.value || "3352");
 const host = computed(() => setting("NMOS_HOST_ADDRESS")?.value || location.hostname);
-const base = computed(() => `${location.protocol}//${location.hostname}:${port.value}`);
+const base = computed(() => `http://${host.value}:${port.value}`);
 const registered = computed(() => {
   if (!n.value?.enabled) return { text: "NMOS off", kind: "neutral" };
   if (!n.value.registry) return { text: "no registry", kind: "neutral" };
