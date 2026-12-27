@@ -31,10 +31,10 @@ Gaps: OBS-2, NMOS-26, REL-8, REL-9 (and so CON-1).
 
 | Requirement | Status | Evidence or reason |
 | --- | --- | --- |
-| MXL-1 | met | `src/domain/scan.cpp`, looked up at every open; `tests/unit/test_scan.cpp` (origin and mirror with one id) |
+| MXL-1 | met | `src/domain/scan.cpp`, looked up at every open and while there is no signal; `tests/unit/test_scan.cpp` (origin and mirror with one id), `tests/mxl/test_reopen.cpp` (dead files in one of them) |
 | MXL-2 | met | `Pipeline::Impl::ensureDomain()` |
 | MXL-3 | met | Lab: error `domain_id_mismatch`, file unchanged |
-| MXL-4 | met | Only `MXL_OUTPUT_DOMAIN_DIR` is written; a mirror as output domain is refused |
+| MXL-4 | met | Only `MXL_OUTPUT_DOMAIN_DIR` is written; a mirror as output domain is refused. Limit: when the directory already has a `domain_def.json` with another id, the converter logs `domain_id_mismatch` and still writes its flow (and `options.json`, if there is none) there |
 | MXL-5 | met | `ensureDomain()` writes `domain_def.json` and `options.json` only when they are missing |
 | MXL-6 | met | No `hostIPC` in `deploy/k8s/deployment.yaml`; lab: separate containers with only the MXL root in common |
 | MXL-7 | met | `video/v210` in and out |
@@ -42,13 +42,13 @@ Gaps: OBS-2, NMOS-26, REL-8, REL-9 (and so CON-1).
 | MXL-9 | met | `MXL_HISTORY_DURATION_NS`, default 200 ms |
 | MXL-10 | met | README "Inputs and output" |
 | MXL-11 | not applicable | No audio flows |
-| MXL-12 | met | `tests/mxl/test_reopen.cpp`; lab: source paused, stopped, killed, replaced (also by another rate or raster), domain gone, files renamed. Not tested with a real replication agent |
+| MXL-12 | met | `tests/mxl/test_reopen.cpp` (also the flow going on in another directory with the same domain id); lab: source paused, stopped, killed, replaced (also by another rate or raster), domain gone, files renamed. Not tested with a real replication agent |
 | MXL-13 | met | `pairs_missing_total`, `input_resyncs_total`, `output_frames_repeated_total` |
 | MXL-14 | met | `FRC_DELAY_MS` (40–200 ms) |
 | MXL-15 | met | `MXL_REF` in `docker/Dockerfile` is a commit |
 | MXL-16 | met | Label `io.dmf.mxl.revision`; the common commit is up to the platform |
 | MXL-17 | met | The commit has not changed since 0.1.0; a change gets its own CHANGELOG line |
-| MXL-18 | met | Clean-up only in the own output domain (`writerMain()`) |
+| MXL-18 | met | `writerMain()`: clean-up of dead flows only when the output directory has the own domain id; `tests/mxl/test_reopen.cpp`. In a directory with another id nothing is cleaned up, but the own flow is written (see MXL-4) |
 
 ## 4. Time
 
@@ -110,7 +110,7 @@ Gaps: OBS-2, NMOS-26, REL-8, REL-9 (and so CON-1).
 | Requirement | Status | Evidence or reason |
 | --- | --- | --- |
 | HLT-1 | met | `Api::live()`: heartbeats of the media threads only; lab: 200 without the registry |
-| HLT-2 | met | `Api::notReadyReason()`; `tests/unit/test_api.cpp`, `tests/nmos/amwa.sh` |
+| HLT-2 | met | `Api::notReadyReason()`; `tests/unit/test_api.cpp`, `tests/nmos/amwa.sh`. Limit: the node is looked up in the Query API, so after a kill the record of the previous run can count as registered for the moment before this run registers |
 | HLT-3 | met | Inputs are not part of it |
 | HLT-4 | met | Own HTTP thread, bounded queue per client; lab: 40 WebSocket clients that do not read, slowest `/livez` 22 ms in 30 s, 0 late pictures. Not tested on a fully loaded host |
 | HLT-5 | met | `/livez` 200 and `/readyz` 503 during the GPU set-up (60 s at most) |
@@ -121,7 +121,7 @@ Gaps: OBS-2, NMOS-26, REL-8, REL-9 (and so CON-1).
 | Requirement | Status | Evidence or reason |
 | --- | --- | --- |
 | SHD-1 | met | End of `src/main.cpp`; `tests/nmos/amwa.sh` |
-| SHD-2 | met | `Pipeline::removeOwnDomain()` compares the id; lab: a directory with another id stays |
+| SHD-2 | met | `removeDomain()` reads the id again and leaves a directory with another domain inside; `tests/mxl/test_reopen.cpp` |
 | SHD-3 | not applicable | No child processes or long jobs |
 | SHD-4 | met | Lab: 7 s with a registry that does not answer (limit 10 s) |
 | SHD-5 | met | Lab: SIGKILL and start, same ids, input runs, domain removed at the next clean end |

@@ -23,7 +23,7 @@ public:
     void stop();
     // Live keys (FRC_MODE, FRC_SNAP, FRC_ZERO_BONUS, FRC_HOLD_MS) take effect at the next picture.
     void applyLive(const Config& config);
-    // Deletes the output domain directory if this process created it (MXL_CLEANUP_ON_EXIT).
+    // Deletes the output domain directory if it has this instance's domain id (MXL_CLEANUP_ON_EXIT).
     void removeOwnDomain();
     std::string domainId() const;
     std::string outputFlowId() const;   // UUIDv5 from NMOS_SEED (§6.1)

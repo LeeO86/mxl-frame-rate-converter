@@ -73,7 +73,7 @@ Out of scope: audio, scaling, colour conversion, compressed flows, ST 2110 I/O.
 
 ### 2.2 Input
 
-- The converter thread follows the routed flow like mxl-multiviewer §5.3: `not_routed`, `waiting`, `running`, `holding`, `no_signal`, `format_mismatch`, resync, flow re-creation. A flow that was removed or replaced under the same id is found by reading past the head while no new grain comes (MXL then compares the open flow with the file on disk); domain and flow are then opened again, and it counts as a resync. The age of the newest grain decides between `running`, `holding` (older than 3 input frames + `D`) and `no_signal` (older than `FRC_HOLD_MS` + `D`).
+- The converter thread follows the routed flow like mxl-multiviewer §5.3: `not_routed`, `waiting`, `running`, `holding`, `no_signal`, `format_mismatch`, resync, flow re-creation. A flow that was removed or replaced under the same id is found by reading past the head while no new grain comes (MXL then compares the open flow with the file on disk); domain and flow are then opened again, and it counts as a resync. When several directories have the routed domain id and the flow (origin and mirror), the one where the flow is written now is used, then the origin; in `no_signal` this is checked every 2 s, because a killed writer leaves its files. The age of the newest grain decides between `running`, `holding` (older than 3 input frames + `D`) and `no_signal` (older than `FRC_HOLD_MS` + `D`).
 - It reads only the pictures it needs, `A` and `B`, by grain index straight from the input flow's ring; the ring holds `MXL_HISTORY_DURATION_NS` of pictures, far more than `D`. A picture is uploaded once into a GPU cache of 3 pictures (B of one pair is often A of the next, so it holds A, B and the next picture). After the upload the converter checks that the writer did not reuse the grain's slot meanwhile.
 - A missing input picture (a gap, or one that arrives too late) means the pair cannot be built; the output takes the picture of the pair that is there and counts `pairs_missing_total`. With neither, the writer repeats.
 
@@ -262,7 +262,7 @@ Prefix `mxl_frc_`: `info{version,mxl_revision,gpu}`, `conversion{input,output,de
 
 ## 10. Process lifecycle
 
-As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback logged) → output domain → bind ports (75) → restore route → threads → register. SIGTERM: stop media and release MXL, deregister, remove the own output domain (`MXL_CLEANUP_ON_EXIT`, only when its `domain_def.json` has this instance's id), exit 143.
+As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback logged) → output domain → bind ports (75) → restore route → threads → register. SIGTERM: stop media and release MXL, deregister, remove the own output domain (`MXL_CLEANUP_ON_EXIT`, only when its `domain_def.json` has this instance's id and no other domain is inside), exit 143.
 
 ## 11. Deployment
 
@@ -301,7 +301,7 @@ Output at 59.94 or 60 with interpolation in most pictures needs a faster GPU tha
 ## 13. Testing
 
 - **Unit (no GPU, no libmxl):** timing (α and pair choice for 59.94 → 50 over a long stretch: every output time once, five out per six in, no drift after 24 h of indexes; every pair of supported rates at TAI-sized indexes; exact copies and drops for whole ratios), rate parsing and names, v210 pack and unpack, CPU blend and black, config and its store, routes, REST and probes.
-- **MXL (no GPU, runs in the image build):** `mxl-tests`: the input flow is replaced under the same id, and goes away and comes back under another path; the converter opens it again.
+- **MXL (no GPU, runs in the image build):** `mxl-tests`: the input flow is replaced under the same id, and goes away and comes back under another path; the converter opens it again. Two directories with one domain id, a source with only invalid grains, and the clean-up of the output domain are tested there too.
 - **GPU (skips with exit 77 without a GPU):** synthetic moving textures (pan, two objects crossing, still areas): motion above 40 dB and at least 10 dB better than blend, a still picture stays bit-exact, α = 0 gives `A`; deinterlacing: a still picture split into fields comes back bit-exact, one field alone gives more than 30 dB.
 - **Lab:** `mxl-frc-eval` on the test clips (§4.7) after every change to the engine, plus a visual check of crops (thin lines, picture border, crossing objects). 1 h run on the lab host with `mxl-frc-labtool feed` as the source (a test clip, looped) and `mxl-frc-labtool grab` for a look at the output. Routing with IS-05 (activate, disable, restart restores the route).
 - **NMOS (CI):** AMWA nmos-testing IS-04-01, IS-05-01, IS-05-02 and BCP-007-03-01 against the node in the image, with an nmos-cpp registry and DNS-SD off (`tests/nmos/amwa.sh`). Every result that is not Pass is listed with its reason in `tests/nmos/amwa-expected-off.json`; any other result fails the job. After the suites: SIGTERM gives 143 and removes the own domain, a restart has the same ids, `/readyz` stays 200 without the registry, and at the end the node must be gone from the registry. Never in the lab: the registry's mDNS responder would announce itself there.

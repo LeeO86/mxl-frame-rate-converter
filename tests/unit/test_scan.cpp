@@ -23,5 +23,10 @@ TEST_CASE("scan: an origin and its mirror share a domain id") {
     CHECK(frc::resolveDomain(root, "d1", "both")->path == root + "/b-origin");
     CHECK(frc::resolveDomain(root, "d1", "not-there-yet")->path == root + "/b-origin");
     CHECK(!frc::resolveDomain(root, "d2", "both"));
+    // Both have the flow, but only one is written: a killed writer leaves its files.
+    auto live = [&](const char* name) { return [path = root + "/" + name](const std::string& dir) { return dir == path; }; };
+    CHECK(frc::resolveDomain(root, "d1", "both", live("a-mirror"))->path == root + "/a-mirror");
+    CHECK(frc::resolveDomain(root, "d1", "both", live("b-origin"))->path == root + "/b-origin");
+    CHECK(frc::resolveDomain(root, "d1", "both", live("none"))->path == root + "/b-origin");
     std::filesystem::remove_all(root);
 }

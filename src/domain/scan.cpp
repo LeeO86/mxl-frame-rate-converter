@@ -94,21 +94,55 @@ std::vector<DomainInfo> scanDomains(std::string const& root)
     return out;
 }
 
-std::optional<DomainInfo> resolveDomain(std::string const& root, std::string const& id, std::string const& flowId)
+std::optional<DomainInfo> resolveDomain(std::string const& root, std::string const& id, std::string const& flowId,
+    std::function<bool(std::string const&)> const& live)
 {
-    std::optional<DomainInfo> best;
-    int bestRank = -1;
+    std::vector<DomainInfo> withFlow, without;
     for (auto const& domain : scanDomains(root))
     {
-        std::error_code ec;
-        bool const hasFlow = std::filesystem::exists(std::filesystem::path(domain.path) / (flowId + ".mxl-flow"), ec);
-        int const rank = (hasFlow ? 2 : 0) + (domain.mirror ? 0 : 1);
-        if (domain.id == id && rank > bestRank)
+        if (domain.id == id)
+        {
+            std::error_code ec;
+            bool const hasFlow = std::filesystem::exists(std::filesystem::path(domain.path) / (flowId + ".mxl-flow"), ec);
+            (hasFlow ? withFlow : without).push_back(domain);
+        }
+    }
+    auto const& candidates = withFlow.empty() ? without : withFlow;
+    std::optional<DomainInfo> best;
+    int bestRank = -1;
+    for (auto const& domain : candidates)
+    {
+        bool const isLive = withFlow.size() > 1 && live && live(domain.path);
+        int const rank = (isLive ? 2 : 0) + (domain.mirror ? 0 : 1);
+        if (rank > bestRank)
         {
             best = domain;
             bestRank = rank;
         }
     }
     return best;
+}
+
+bool removeDomain(std::string const& domainDir, std::string const& id)
+{
+    if (readDomainId(domainDir) != id)
+    {
+        return false;
+    }
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(domainDir, ec), end; !ec && it != end; it.increment(ec))
+    {
+        std::error_code missing;
+        if (std::filesystem::exists(it->path() / "domain_def.json", missing))
+        {
+            return false;
+        }
+    }
+    if (ec)
+    {
+        return false;
+    }
+    std::filesystem::remove_all(domainDir, ec);
+    return !ec;
 }
 } // namespace frc
