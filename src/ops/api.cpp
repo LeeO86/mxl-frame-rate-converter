@@ -3,6 +3,7 @@
 #include "nmos/ids.hpp"
 #include "util/jsonutil.hpp"
 #include "util/logging.hpp"
+#include "util/taiclock.hpp"
 
 #include <cstdio>
 #include <sstream>
@@ -33,6 +34,7 @@ HttpResponse jsonResponse(int status, std::string body) {
 HttpResponse error(int status, const std::string& message) { return jsonResponse(status, "{\"error\":" + quote(message) + "}"); }
 
 constexpr auto kBeatMaxAge = std::chrono::seconds(5);   // §8: heartbeats younger than 5 s
+constexpr auto kStartMax = std::chrono::seconds(60);    // the first heartbeat may take this long (GPU set-up)
 
 }  // namespace
 
@@ -41,11 +43,20 @@ Api::Api(ConfigStore& store, AppState& state, Metrics& metrics, BuildInfo build)
 
 bool Api::live() const {
     const auto now = AppState::Clock::now();
-    auto fresh = [&](AppState::Clock::time_point beat) { return beat.time_since_epoch().count() != 0 && now - beat < kBeatMaxAge; };
+    auto fresh = [&](AppState::Clock::time_point beat) {
+        return beat.time_since_epoch().count() != 0 ? now - beat < kBeatMaxAge : now - started_ < kStartMax;
+    };
     return fresh(state_.converterBeat()) && fresh(state_.writerBeat());
 }
 
-bool Api::ready() const { return live() && state_.output().writing && state_.nmos().registered; }
+// A registry lost later does not change it, and it never waits for an input (§8). Empty when ready.
+std::string Api::notReadyReason() const {
+    if (!live()) return "the media threads do not run";
+    if (state_.converterBeat().time_since_epoch().count() == 0) return "starting";
+    if (!state_.output().writing) return "no output flow";
+    if (!state_.nmos().registeredOnce) return "not registered yet";
+    return {};
+}
 
 std::string Api::statusJson() const {
     const InputView in = state_.input();
@@ -53,7 +64,7 @@ std::string Api::statusJson() const {
     const OutputView out = state_.output();
     const NmosView nm = state_.nmos();
     std::ostringstream o;
-    o << "{\"version\":" << quote(build_.version) << ",\"live\":" << boolean(live()) << ",\"ready\":" << boolean(ready())
+    o << "{\"version\":" << quote(build_.version) << ",\"live\":" << boolean(live()) << ",\"ready\":" << boolean(notReadyReason().empty())
       << ",\"input\":{\"state\":" << quote(in.state) << ",\"reason\":" << quote(in.reason) << ",\"label\":" << quote(in.label)
       << ",\"format\":" << quote(in.format) << ",\"grains\":" << in.grains << ",\"resyncs\":" << in.resyncs
       << ",\"latency_ms\":" << num(in.latencyMs) << ",\"route\":{\"enable\":" << boolean(in.route.enable) << ",\"domain_id\":" << quote(in.route.domainId)
@@ -171,7 +182,11 @@ HttpResponse Api::handle(const HttpRequest& request) {
         return r;
     }
     if (path == "/livez") return live() ? jsonResponse(200, "{\"status\":\"ok\"}") : jsonResponse(503, "{\"status\":\"stale\"}");
-    if (path == "/readyz") return ready() ? jsonResponse(200, "{\"status\":\"ready\"}") : jsonResponse(503, "{\"status\":\"not_ready\"}");
+    if (path == "/readyz") {
+        const std::string reason = notReadyReason();
+        return jsonResponse(reason.empty() ? 200 : 503, "{\"status\":" + (reason.empty() ? quote("ready") : quote("not_ready") + ",\"reason\":" + quote(reason)) +
+                             ",\"nmos_registered\":" + boolean(state_.nmos().registered) + ",\"timing_trusted\":" + boolean(timingTrusted()) + "}");
+    }
     if (path == "/metrics") {
         HttpResponse r;
         r.contentType = "text/plain; version=0.0.4";

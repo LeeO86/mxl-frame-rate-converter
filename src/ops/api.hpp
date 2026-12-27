@@ -26,7 +26,7 @@ public:
 
     std::string statusJson() const;
     bool live() const;    // /livez
-    bool ready() const;   // /readyz
+    std::string notReadyReason() const;   // /readyz
 
 private:
     HttpResponse putConfig(const HttpRequest& request);
@@ -39,6 +39,7 @@ private:
     Metrics& metrics_;
     BuildInfo build_;
     std::string stateDir_;
+    const AppState::Clock::time_point started_ = AppState::Clock::now();
     std::function<void(const Config&)> applied_;
     std::string index_;
 };
