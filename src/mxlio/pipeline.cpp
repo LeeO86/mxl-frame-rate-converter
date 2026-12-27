@@ -102,7 +102,7 @@ struct Pipeline::Impl {
     mxlRational outRate;
     int64_t delayPics;       // D in whole output pictures (§2.1), progressive input
     std::string domainId;
-    bool createdDomain = false;
+    bool ownDomain = false;   // the domain directory carries this instance's id
     std::atomic<bool> run{false};
     std::atomic<bool> cut{true};          // another route or a wrong format: black at once, the last picture is not held
     std::thread conv, writer;
@@ -155,9 +155,10 @@ struct Pipeline::Impl {
             std::ofstream out(defPath);
             out << "{\"id\":\"" << domainId << "\",\"label\":\"mxl-frame-rate-converter\",\"description\":\"Frame rate converter output domain\",\"tags\":{}}\n";
             if (!out.flush()) throw ConfigError("cannot write " + defPath.string());
-            createdDomain = true;
+            ownDomain = true;
         } else if (auto existing = readDomainId(cfg.outputDomainDir)) {
             if (*existing != domainId) logError("domain_id_mismatch", {{"path", defPath.string()}, {"file", *existing}, {"configured", domainId}});
+            ownDomain = *existing == domainId;
             domainId = *existing;
         }
         const auto options = std::filesystem::path(cfg.outputDomainDir) / "options.json";
@@ -279,7 +280,7 @@ struct Pipeline::Impl {
             }
             if (!reader) {
                 if (!instance) {
-                    auto domain = resolveDomain(cfg.scanPath, route.domainId);
+                    auto domain = resolveDomain(cfg.scanPath, route.domainId, route.flowId);
                     if (!domain) { toWaiting("domain_not_found"); continue; }
                     instance = mxlCreateInstance(domain->path.c_str(), nullptr);
                     if (!instance) { toWaiting("domain_not_found"); continue; }
@@ -670,7 +671,7 @@ void Pipeline::applyLive(const Config& c) {
 }
 
 void Pipeline::removeOwnDomain() {
-    if (!impl_->createdDomain) return;
+    if (!impl_->ownDomain) return;
     std::error_code ec;
     std::filesystem::remove_all(impl_->cfg.outputDomainDir, ec);
     if (ec) logWarn("domain_cleanup_failed", {{"path", impl_->cfg.outputDomainDir}, {"error", ec.message()}});

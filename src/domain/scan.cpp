@@ -94,15 +94,21 @@ std::vector<DomainInfo> scanDomains(std::string const& root)
     return out;
 }
 
-std::optional<DomainInfo> resolveDomain(std::string const& root, std::string const& id)
+std::optional<DomainInfo> resolveDomain(std::string const& root, std::string const& id, std::string const& flowId)
 {
+    std::optional<DomainInfo> best;
+    int bestRank = -1;
     for (auto const& domain : scanDomains(root))
     {
-        if (domain.id == id)
+        std::error_code ec;
+        bool const hasFlow = std::filesystem::exists(std::filesystem::path(domain.path) / (flowId + ".mxl-flow"), ec);
+        int const rank = (hasFlow ? 2 : 0) + (domain.mirror ? 0 : 1);
+        if (domain.id == id && rank > bestRank)
         {
-            return domain;
+            best = domain;
+            bestRank = rank;
         }
     }
-    return std::nullopt;
+    return best;
 }
 } // namespace frc

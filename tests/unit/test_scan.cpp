@@ -1,0 +1,27 @@
+#include "domain/scan.hpp"
+
+#include <doctest/doctest.h>
+
+#include <filesystem>
+#include <fstream>
+#include <unistd.h>
+
+TEST_CASE("scan: an origin and its mirror share a domain id") {
+    std::string root = (std::filesystem::temp_directory_path() / "frc-scan-XXXXXX").string();
+    REQUIRE(mkdtemp(root.data()) != nullptr);
+    auto domain = [&](const std::string& name, const std::string& flow, const std::string& extra) {
+        std::filesystem::create_directories(root + "/" + name + "/" + flow + ".mxl-flow");
+        std::ofstream(root + "/" + name + "/domain_def.json") << "{\"id\":\"d1\"" << extra << "}";
+    };
+    domain("a-mirror", "both", ",\"x-mxl-fabrics-agent\":{\"mirror\":true}");
+    std::filesystem::create_directories(root + "/a-mirror/only-mirror.mxl-flow");
+    domain("b-origin", "both", "");
+    std::filesystem::create_directories(root + "/b-origin/only-origin.mxl-flow");
+
+    CHECK(frc::resolveDomain(root, "d1", "only-mirror")->path == root + "/a-mirror");
+    CHECK(frc::resolveDomain(root, "d1", "only-origin")->path == root + "/b-origin");
+    CHECK(frc::resolveDomain(root, "d1", "both")->path == root + "/b-origin");
+    CHECK(frc::resolveDomain(root, "d1", "not-there-yet")->path == root + "/b-origin");
+    CHECK(!frc::resolveDomain(root, "d2", "both"));
+    std::filesystem::remove_all(root);
+}
