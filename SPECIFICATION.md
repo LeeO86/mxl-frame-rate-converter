@@ -197,6 +197,7 @@ The clips are scaled down from 4K and therefore soft in the vertical: the line a
 
 - One video receiver (BCP-004-01 caps, two constraint sets): `video/v210`, 1920×1080, progressive at any of 24000/1001, 24, 25, 30000/1001, 30, 50, 60000/1001, 60; or `interlaced_tff`/`interlaced_bff` at 25 or 30000/1001 (NMOS gives the frame rate; MXL's grains are the fields, §4.8).
 - IS-05 as mxl-multiviewer §4.2: an activation with UUIDs is accepted even if the flow is not there yet (`waiting`, backoff 250 ms → 2 s); `master_enable: false` stops the reader (`not_routed`); the route is saved in `<FRC_STATE_DIR>/routes.json` and restored at start.
+- A domain id can exist twice below the MXL root (origin and mirror): the directory that has the flow is used, then the one that is not a mirror.
 - Another format or rate → `format_mismatch`, the output shows black and counts it.
 
 ## 6. Output
@@ -253,15 +254,15 @@ The sibling set, with these defaults: `MXL_DOMAIN_SCAN_PATH` `/Volumes/mxl`, `MX
 
 The web UI on `/` is a Vue 3 single-file page built into the binary (as mxl-talktome-bridge; `web/`, embedded by `cmake/EmbedFile.cmake`), with the tabs Status, Settings and NMOS. It reads the REST API above and gets the status from the WebSocket `/api/v1/events` (the `/api/v1/status` document, about 3 times a second; it polls every 2 s while the socket is down). No preview and no widgets: the output is an ordinary flow for mxl-webrtc-monitor or the multiviewer.
 
-Probes: `/livez` 200 while the converter and writer heartbeats are younger than 5 s. `/readyz` 200 when the writer runs, the output flow exists and (with a registry) the node is registered.
+Probes: `/livez` 200 while the converter and writer heartbeats are younger than 5 s (the first one may take 60 s, for the GPU set-up). `/readyz` 200 when the writer runs, the output flow exists and (with a registry) the node was registered at least once since the start; else 503 with a `reason`. A registry lost later and the input do not change it. Its body also has `nmos_registered` (now) and `timing_trusted` (CLOCK_TAI − UTC is 37 s).
 
 ## 9. Metrics
 
-Prefix `mxl_frc_`: `info{version,mxl_revision,gpu}`, `conversion{input,output,deinterlace}` (1 for what runs, set when an input opens), `mode{mode,reason}`, `input_state{state}`, `input_grains_total`, `input_resyncs_total`, `pairs_estimated_total`, `pairs_missing_total`, `frames_interpolated_total`, `frames_copied_total`, `fields_deinterlaced_total`, `frames_fallback_total{reason}`, `convert_seconds` (histogram; buckets 2, 4, 8, 12, 16, 20, 30, 50 ms), `delay_seconds` (gauge), `output_frames_total`, `output_frames_late_total`, `output_frames_repeated_total`, `nmos_registry_up`, `nmos_activations_total`.
+Prefix `mxl_frc_`: `info{version,mxl_revision,gpu}`, `conversion{input,output,deinterlace}` (1 for what runs, set when an input opens), `mode{mode,reason}`, `input_state{state}`, `input_grains_total`, `input_resyncs_total`, `pairs_estimated_total`, `pairs_missing_total`, `frames_interpolated_total`, `frames_copied_total`, `fields_deinterlaced_total`, `frames_fallback_total{reason}`, `convert_seconds` (histogram; buckets 2, 4, 8, 12, 16, 20, 30, 50 ms), `delay_seconds` (gauge), `output_frames_total`, `output_frames_late_total`, `output_frames_repeated_total`, `nmos_registry_up`, `nmos_activations_total`, `timing_trusted`.
 
 ## 10. Process lifecycle
 
-As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback logged) → output domain → bind ports (75) → restore route → threads → register. SIGTERM: stop, deregister, release MXL, exit 143.
+As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback logged) → output domain → bind ports (75) → restore route → threads → register. SIGTERM: stop media and release MXL, deregister, remove the own output domain (`MXL_CLEANUP_ON_EXIT`, only when its `domain_def.json` has this instance's id), exit 143.
 
 ## 11. Deployment
 
@@ -303,7 +304,7 @@ Output at 59.94 or 60 with interpolation in most pictures needs a faster GPU tha
 - **MXL (no GPU, runs in the image build):** `mxl-tests`: the input flow is replaced under the same id, and goes away and comes back under another path; the converter opens it again.
 - **GPU (skips with exit 77 without a GPU):** synthetic moving textures (pan, two objects crossing, still areas): motion above 40 dB and at least 10 dB better than blend, a still picture stays bit-exact, α = 0 gives `A`; deinterlacing: a still picture split into fields comes back bit-exact, one field alone gives more than 30 dB.
 - **Lab:** `mxl-frc-eval` on the test clips (§4.7) after every change to the engine, plus a visual check of crops (thin lines, picture border, crossing objects). 1 h run on the lab host with `mxl-frc-labtool feed` as the source (a test clip, looped) and `mxl-frc-labtool grab` for a look at the output. Routing with IS-05 (activate, disable, restart restores the route).
-- **NMOS (CI):** AMWA nmos-testing IS-04-01, IS-05-01, IS-05-02 and BCP-007-03-01 against the node in the image, with an nmos-cpp registry and DNS-SD off (`tests/nmos/amwa.sh`). Every result that is not Pass is listed with its reason in `tests/nmos/amwa-expected-off.json`; any other result fails the job. After the last suite the node must be gone from the registry. Never in the lab: the registry's mDNS responder would announce itself there.
+- **NMOS (CI):** AMWA nmos-testing IS-04-01, IS-05-01, IS-05-02 and BCP-007-03-01 against the node in the image, with an nmos-cpp registry and DNS-SD off (`tests/nmos/amwa.sh`). Every result that is not Pass is listed with its reason in `tests/nmos/amwa-expected-off.json`; any other result fails the job. After the suites: SIGTERM gives 143 and removes the own domain, a restart has the same ids, `/readyz` stays 200 without the registry, and at the end the node must be gone from the registry. Never in the lab: the registry's mDNS responder would announce itself there.
 
 ## 14. Open questions
 

@@ -8,6 +8,24 @@
 - A source that sends only invalid grains gives black after `FRC_HOLD_MS`; before, the last picture stayed on the output for as long as they came.
 - While a flow is missing, the converter looks for it every 2 s at most (was 5 s, which could also make `/livez` fail for a moment).
 - `input_grains_total` no longer jumps by billions when a flow is opened before its first grain.
+- `MXL_CLEANUP_ON_EXIT` removes the output domain whenever the directory carries this instance's domain id. Before, it stayed when the directory existed at the start (after a kill, or prepared by somebody else). A directory with another id is never removed.
+- A domain id that exists twice below the MXL root (origin and mirror on one host): the directory that has the flow is used, not just the first one found.
+- NMOS: `auto` in a PATCH of the sender gives its real domain and flow (was a zero domain and no flow); the receiver's IS-04 subscription is `active` also when it was routed without a `sender_id`.
+- The metric `mode` shows `blend` when the GPU is there but cannot be set up (for example its memory is full).
+
+### Changed
+
+- `/readyz` stays at 200 when the registry is lost after the node was registered once. The body has `nmos_registered`, `timing_trusted` and, with 503, the `reason`. It is 503 until the first registration; before, it could be 200 for a moment at the start.
+- `/livez` is 200 during the start (GPU set-up, 60 s at most) instead of 503.
+- Shutdown order: first media stops, then the node leaves the registry, then the own output domain is removed.
+- `config.json` and `routes.json` are synced to disk before they replace the old file.
+- The links to the raw NMOS resources in the web UI use the announced address (`NMOS_HOST_ADDRESS`), so they also work when the page comes through a proxy.
+
+### Added
+
+- Metric `timing_trusted` and an error in the log when the host clock's TAI offset is not 37 s.
+- `docs/contract-conformance.md`: the media function contract, requirement by requirement.
+- CI checks the life cycle: exit code 143, own domain removed, the same ids after a restart, `/readyz` without the registry.
 
 ## [1.0.0] - 2026-12-06
 

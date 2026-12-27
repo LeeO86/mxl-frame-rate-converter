@@ -53,13 +53,33 @@ Image 1.0.0, `FRC_DELAY_MS=50`, 10 minutes per test. The A4000 was time-sliced w
 
 Delay 50 is too short for the A16: use 80 there.
 
+### 1080p50 → 1080p59.94 on the A16, every output picture checked
+
+Unreleased code after 1.0.0, 3 minutes each, one A16 GPU, host load 7–21 of 48 threads. The source writes its picture number as a grey level into a strip, so the time of the content can be read back from every output picture. The synthetic scene has a hard cut every 1.2 s.
+
+| Run | Delay `D` | Age of the content (1st to 99th percentile) | Late | Repeated | Blended instead of motion | Average / max per picture |
+| --- | --- | --- | --- | --- | --- | --- |
+| 50 → 59.94, `motion`, `FRC_DELAY_MS=80` | 83.4 ms | 83.2–83.7 ms | 0 | 56 of 11,019 (0.5 %) | 1,541 (14 %) | 16.5 / 28.5 ms |
+| 50 → 59.94, `motion`, `FRC_DELAY_MS=50` | 50.05 ms | 49.8–50.3 ms | 0 | 57 of 10,983 (0.5 %) | 1,476 (13 %) | 16.7 / 28.2 ms |
+| 50 → 59.94, `blend`, `FRC_DELAY_MS=80` | 83.4 ms | 83.2–83.7 ms | 0 | 0 of 10,954 | – | 3.7 / 13.4 ms |
+| 59.94 → 50, `motion`, `FRC_DELAY_MS=80` | 80 ms | 79.8–80.2 ms | 0 | 15 of 9,145 (0.2 %) | 66 (0.7 %) | 18.7 / 30.8 ms |
+
+- The timing is right: the content is always exactly `D` old, without drift, and the motion steps evenly. Audio that is delayed by `D` (`delay_seconds`) stays in sync.
+- Repeated pictures show content one picture older. The ones looked at were at the hard cut of the scene.
+- A longer delay does not help the A16 here: it needs 16.5 ms per picture and has 16.7 ms. It needs a faster GPU; delay 80 on an A4000-class GPU is not measured yet.
+
 ## CPU
 
 The converter thread used to spin a CPU core while it waited for the GPU (CUDA's default way of waiting). That cost about `ms_avg` × 50 ms of CPU per second: 0.71 core on the platform, 1.0 core in the lab. Since 0.1.0 the thread sleeps while it waits (`cudaDeviceScheduleBlockingSync`).
 
-- Lab A16: 1.01 → 0.20 core. About 0.06 core of that is the writer thread copying pictures into the output flow.
+- Lab A16 (Intel Xeon Gold 6136, 3.0 GHz): 1.01 → 0.20 core. About 0.06 core of that is the writer thread copying pictures into the output flow.
 - Waking up costs about 0.5–1 ms per picture, and 2–3 ms on the maximum.
 - On a busy host the wake-up can come late. Lab A16, delay 80, 3 min each, host load 2–12: spinning 0 fallback (0 and 2 repeated); sleeping 2 and 28 fallback (1 and 11 repeated), 0 late in all runs. On the A4000 (11 ms per picture, delay 50) the margin is much larger. If the platform shows fallbacks, a later version can spin again for the last part of the GPU time.
+
+## Memory
+
+- Host memory: about 145 MB with the CPU type above and one A16 (container, 1080p50 → 1080p59.94, including the output flow).
+- The output flow is shared memory and counts towards the container: 5.5 MB per picture, 10 pictures (55 MB) at 50p with the default history of 200 ms, 12 pictures (66 MB) at 60p. A longer history needs more.
 
 ## Image size
 

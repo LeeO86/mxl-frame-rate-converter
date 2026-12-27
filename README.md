@@ -69,7 +69,7 @@ All settings come from the environment, else from `FRC_CONFIG_FILE` (flat JSON; 
 | `MXL_OUTPUT_DOMAIN_DIR` | `<scan path>/frc-<seed short>` | restart | Own output domain |
 | `MXL_OUTPUT_DOMAIN_ID` | from `NMOS_SEED` | restart | Output domain id (UUID) |
 | `MXL_HISTORY_DURATION_NS` | `200000000` | restart | History of a new output domain |
-| `MXL_CLEANUP_ON_EXIT` | `false` | restart | Remove the output domain on exit (only if this process created it) |
+| `MXL_CLEANUP_ON_EXIT` | `false` | restart | Remove the output domain on exit (only if its `domain_def.json` has this instance's domain id) |
 | `NMOS_ENABLE` | `true` | restart | NMOS node on or off |
 | `NMOS_REGISTRY_ADDRESS`, `NMOS_REGISTRY_PORT` | empty, `3210` | restart | Static registry; empty: no registration |
 | `NMOS_QUERY_ADDRESS`, `NMOS_QUERY_PORT` | registry address, registry port + 1 | restart | Query API, used by `/readyz` |
@@ -86,8 +86,10 @@ All settings come from the environment, else from `FRC_CONFIG_FILE` (flat JSON; 
 ## Inputs and output
 
 - **Input:** one `video/v210` 1920×1080 flow, progressive at one of the eight rates, or `interlaced_tff`/`interlaced_bff` at 25 or 30000/1001 frames (50 or 59.94 fields) per second. Anything else shows as `format_mismatch` and the output is black.
-- **Output:** one `video/v210` 1920×1080 progressive flow at `FRC_OUTPUT_RATE`, in the process's own domain. Its flow id comes from `NMOS_SEED` and the format (`1920x1080p50`), so it stays the same over restarts.
-- **NMOS:** receiver `FRC In Video`, source, flow and sender `FRC Out Video`, group hints `FRC In:Video` and `FRC Out:Video`. The receiver caps list the progressive rates and the interlaced formats. MXL transport (BCP-007-03).
+- **Output:** one `video/v210` 1920×1080 progressive flow at `FRC_OUTPUT_RATE`, in the process's own domain. Its flow id comes from `NMOS_SEED` and the format (`1920x1080p50`), so it stays the same over restarts. Only a new `FRC_OUTPUT_RATE` gives a new flow id: connections to the output then have to be made again. Shared memory: 5.5 MB per picture times the history (`MXL_HISTORY_DURATION_NS`), e.g. 10 pictures or 55 MB at 50p, 66 MB at 60p.
+- **NMOS:** receiver `FRC In Video`, source, flow and sender `FRC Out Video`, group hints `FRC In:Video` and `FRC Out:Video`. The receiver caps list the progressive rates and the interlaced formats. MXL transport (BCP-007-03). The labels are fixed. A domain or flow that is not there yet is accepted; the converter starts when it appears.
+- **Source stops or is replaced:** the output holds the last picture for `FRC_HOLD_MS`, then goes black. When a flow with the same id is back, it goes on by itself.
+- **Tally:** `FRC Out Video` always shows `FRC In Video`, so tally on the output belongs to the source of the input.
 
 ## Ports and exit codes
 
@@ -111,12 +113,12 @@ All settings come from the environment, else from `FRC_CONFIG_FILE` (flat JSON; 
 | GET | `/api/v1/status` (also `/statusz`) | Input (state, format), output (format, frames, late, repeated), converter (conversion, mode, delay, deinterlacer, ms per picture, counters), NMOS |
 | GET, PUT | `/api/v1/config` | All settings with value, source and when they apply; PUT changes keys (strings, `null` removes one) and says if a restart is needed |
 | GET | `/api/v1/config/export` | Settings and route as JSON |
-| POST | `/api/v1/config/import` | Takes an export back (`Content-Type: application/json`) |
+| POST | `/api/v1/config/import` | Takes an export back (`Content-Type: application/json`). Merges: settings in the document are set, others stay, keys set by the environment are skipped and listed; the route is replaced. Never refused while running; the route and restart settings apply after a restart |
 | GET | `/api/v1/config/env` | The settings as an env block |
 | GET (WebSocket) | `/api/v1/events` | The status (as `/api/v1/status`) about three times a second, for the web UI |
 | GET | `/metrics` | Prometheus metrics (below) |
-| GET | `/livez` | 200 while the converter and the writer run |
-| GET | `/readyz` | 200 when the output flow is written and the node is registered (with a registry) |
+| GET | `/livez` | 200 while the converter and the writer run, and during the start |
+| GET | `/readyz` | 200 when the output flow is written and the node was registered once since the start (with a registry); else 503 with the `reason`. It does not wait for an input, and a registry lost later only shows as `"nmos_registered": false` (always true without a registry) |
 
 ## Web UI
 
@@ -147,6 +149,7 @@ Prometheus text on `/metrics`, prefix `mxl_frc_`:
 | `delay_seconds` | The delay `D` that runs |
 | `output_frames_total`, `output_frames_late_total`, `output_frames_repeated_total` | Output grains, late ones, repeated ones |
 | `nmos_registry_up`, `nmos_activations_total` | Registration, IS-05 activations |
+| `timing_trusted` | 1 when the host clock's TAI offset is right (37 s), else 0 |
 
 Plus the process metrics `process_cpu_seconds_total`, `process_start_time_seconds`, `process_resident_memory_bytes` and `process_open_fds`. `deploy/grafana/mxl-frame-rate-converter.json` is a dashboard; `deploy/prometheus/prometheus.yml` scrapes the demo.
 
@@ -154,7 +157,8 @@ Plus the process metrics `process_cpu_seconds_total`, `process_start_time_second
 
 - **GPU:** one NVIDIA GPU (`nvidia.com/gpu: 1`, `NVIDIA_DRIVER_CAPABILITIES=compute,utility`). Interpolation takes 13–21 ms per picture on an A16 and about 11 ms on an A4000. Output at 59.94 or 60 with interpolation in most pictures (e.g. 50 → 59.94) needs the faster class; the A16 falls back to blend for about 8 % of the pictures there. Deinterlacing costs about 1.2 ms per field. GPU slots shared by time-slicing work (measured on an A4000 next to two other functions), with the delay as headroom.
 - **MXL:** the MXL root as a `hostPath` (or a tmpfs in the demo) at `MXL_DOMAIN_SCAN_PATH`; uid/gid 1000.
-- **State:** `/config` keeps `config.json` and `routes.json`; give it a volume so the route survives a new pod.
+- **State:** `/config` keeps `config.json` and `routes.json` (these two files are the whole state); give it a volume so the route survives a new pod.
+- **Rights:** any uid and gid that may write the MXL root and `/config`; no capabilities, no privilege escalation, a read-only root file system without a temporary directory (all checked with `--read-only --cap-drop ALL --security-opt no-new-privileges`).
 - **Example:** `deploy/k8s/deployment.yaml` (Deployment and Service; pod network, probes, NMOS address from the pod IP).
 - **Monitoring:** `deploy/monitoring/servicemonitor.yaml` (Prometheus Operator) scrapes `/metrics` of that Service every 5 s; `deploy/grafana/mxl-frame-rate-converter.json` is the dashboard.
 - **Image:** `ghcr.io/leeo86/mxl-frame-rate-converter`; tags `X.Y.Z`, `X.Y`, `X` on a release, `nightly-dev` and `git-<sha>` from `main`. Label `io.dmf.mxl.revision` gives the MXL pin. A `vX.Y.Z` tag builds the image and creates the GitHub release with the CHANGELOG section, `image-digest.txt` and the deploy manifests.
@@ -182,6 +186,8 @@ docker run --rm --gpus all --entrypoint gpu-tests mxl-frc:dev             # GPU 
 - `mxl-frc-labtool feed` writes a 1080p flow (59.94, or `--rate R`; `--interlaced tff|bff` for 1080i at field rate R) from a raw clip (looped) or a synthetic scene; `grab` saves output grains to a file (`ffmpeg -f v210 -video_size 1920x1080 -i file`).
 - The web UI lives in `web/` (`npm ci && npm run dev` for work on it; `npm run build` makes `web/dist/index.html`). A local CMake build embeds it when npm is installed; `-DFRC_USE_PREBUILT_WEBUI=ON` embeds an existing `web/dist/index.html` (the image does that); without either, `/` shows a short notice and the API still works.
 - The AMWA NMOS tests run in CI (`tests/nmos/amwa.sh`).
+
+The state of this function against the media function contract is in [`docs/contract-conformance.md`](docs/contract-conformance.md).
 
 ## Limitations
 
