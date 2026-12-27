@@ -99,9 +99,9 @@ struct TempRoot {
     ~TempRoot() { std::filesystem::remove_all(path); }
 };
 
-frc::Config testConfig(const std::string& root) {
+frc::Config testConfig(const std::string& root, const std::string& holdMs = "1000") {
     return frc::loadConfig({{"MXL_DOMAIN_SCAN_PATH", root}, {"MXL_OUTPUT_DOMAIN_DIR", root + "/out"}, {"FRC_STATE_DIR", root},
-                            {"NMOS_ENABLE", "false"}, {"FRC_GPU", "63"}, {"FRC_OUTPUT_RATE", "25"}}, {});
+                            {"NMOS_ENABLE", "false"}, {"FRC_GPU", "63"}, {"FRC_OUTPUT_RATE", "25"}, {"FRC_HOLD_MS", holdMs}}, {});
 }
 
 }  // namespace
@@ -140,35 +140,44 @@ TEST_CASE("an input flow that was removed or replaced is opened again") {
 }
 
 TEST_CASE("two directories with one domain id: the one where the flow is written is used") {
-    TempRoot temp;
-    const std::string origin = temp.path + "/a-origin", mirror = temp.path + "/b-mirror";
-    auto inOrigin = std::make_unique<Source>(origin);
-    Source inMirror(mirror, kMirror);
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    inOrigin->paused = true;
-    std::this_thread::sleep_for(std::chrono::seconds(2));   // older than FRC_HOLD_MS
+    for (const std::string hold : {"1000", "5000"}) {   // a long hold time must not hide or delay the change
+        CAPTURE(hold);
+        TempRoot temp;
+        Source origin(temp.path + "/a-origin"), mirror(temp.path + "/b-mirror", kMirror);
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        origin.paused = true;
+        std::this_thread::sleep_for(std::chrono::seconds(1));
 
-    frc::AppState state;
-    frc::Metrics metrics;
-    frc::Pipeline pipeline(testConfig(temp.path), state, metrics);
-    state.setRoute(frc::Route{true, kDomain, kFlow, ""});
-    auto running = [&] { return state.input().state == "running"; };
-    pipeline.start();
-    CHECK(waitFor(4, running));   // the origin has only dead files
+        frc::AppState state;
+        frc::Metrics metrics;
+        frc::Pipeline pipeline(testConfig(temp.path, hold), state, metrics);
+        state.setRoute(frc::Route{true, kDomain, kFlow, ""});
+        auto changes = [&] { return metrics.value("input_resyncs_total", {}); };
+        // Running after `count` changes, and new grains come in. (Long limits: a source can stall on a slow disk.)
+        auto runsAfter = [&](double count) {
+            if (!waitFor(10, [&] { return changes() == count && state.input().state == "running"; })) return false;
+            const auto grains = state.input().grains;
+            return waitFor(5, [&] { return state.input().grains > grains + 5; });
+        };
+        pipeline.start();
+        CHECK(waitFor(5, [&] { return state.input().state == "running"; }));   // the origin has only dead files
+        const double first = changes();
+        CHECK(runsAfter(first));
 
-    // The mirror dies and leaves its files; the flow is written in the origin again.
-    inOrigin->paused = false;
-    inMirror.paused = true;
-    CHECK(waitFor(3, [&] { return !running(); }));
-    CHECK(waitFor(4, running));
+        origin.paused = false;   // the mirror dies and leaves its files, the flow goes on in the origin
+        mirror.paused = true;
+        CHECK(runsAfter(first + 1));
 
-    // Both dead: no jumping between them.
-    inOrigin->paused = true;
-    CHECK(waitFor(3, [&] { return state.input().state == "no_signal"; }));
-    const auto resyncs = metrics.value("input_resyncs_total", {});
-    std::this_thread::sleep_for(std::chrono::seconds(5));
-    CHECK(metrics.value("input_resyncs_total", {}) == resyncs);
-    pipeline.stop();
+        mirror.paused = false;   // and back
+        origin.paused = true;
+        CHECK(runsAfter(first + 2));
+
+        mirror.paused = true;   // both dead: no jumping between them
+        std::this_thread::sleep_for(std::chrono::seconds(6));
+        CHECK(changes() == first + 2);
+        CHECK(state.input().state != "running");
+        pipeline.stop();
+    }
 }
 
 TEST_CASE("a dead flow that MXL always calls invalid is not opened in a busy loop") {

@@ -236,7 +236,7 @@ struct Pipeline::Impl {
             instance = nullptr;
             openDomainPath.clear();
         };
-        // Is the routed flow written now in this directory? A killed writer leaves its files behind.
+        // Is the routed flow written now in this directory (newest grain younger than 500 ms)? A killed writer leaves its files behind.
         auto live = [&](const std::string& path) {
             mxlInstance i = mxlCreateInstance(path.c_str(), nullptr);
             if (!i) return false;
@@ -245,7 +245,7 @@ struct Pipeline::Impl {
             bool written = false;
             if (mxlCreateFlowReader(i, openRoute.flowId.c_str(), nullptr, &r) == MXL_STATUS_OK) {
                 if (mxlFlowReaderGetInfo(r, &info) == MXL_STATUS_OK && info.runtime.headIndex != 0 && info.runtime.headIndex != MXL_UNDEFINED_INDEX)
-                    written = mxlIndexToTimestamp(&info.config.common.grainRate, info.runtime.headIndex) + (uint64_t)liveSettings().holdMs * 1000000ull + (uint64_t)delayNs > mxlGetTime();
+                    written = mxlIndexToTimestamp(&info.config.common.grainRate, info.runtime.headIndex) + 500000000ull > mxlGetTime();
                 mxlReleaseFlowReader(i, r);
             }
             mxlDestroyInstance(i);
@@ -395,8 +395,8 @@ struct Pipeline::Impl {
                     continue;
                 }
                 // The files are still there but nobody writes them: the flow may go on in another directory
-                // with the same domain id (origin and mirror).
-                if (in.state != "holding" && now0 > lastLook + 2000000000ull) {
+                // with the same domain id (origin and mirror). After 1 s without a grain, look once a second.
+                if (age > 1000000000ull && now0 > lastLook + 1000000000ull) {
                     lastLook = now0;
                     const auto other = resolveDomain(cfg.scanPath, route.domainId, route.flowId, live);
                     if (other && other->path != openDomainPath && live(other->path)) {
