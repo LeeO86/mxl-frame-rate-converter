@@ -104,7 +104,7 @@ struct Pipeline::Impl {
     std::string domainId;
     bool createdDomain = false;
     std::atomic<bool> run{false};
-    std::atomic<bool> inputLive{false};   // running or holding: the writer repeats instead of black
+    std::atomic<bool> cut{true};          // another route or a wrong format: black at once, the last picture is not held
     std::thread conv, writer;
 
     struct Live {
@@ -237,7 +237,6 @@ struct Pipeline::Impl {
                     metrics.set("input_state", {{"state", s}}, in.state == s ? 1 : 0);
                 metricState = in.state;
             }
-            inputLive = in.state == "running" || in.state == "holding";
             state.setInput(in);
             state.setConverter(cv);
         };
@@ -249,7 +248,7 @@ struct Pipeline::Impl {
             in.reason = reason;
             publish();
             pause(backoff);
-            backoff = std::min(5000, backoff * 2);
+            backoff = std::min(2000, backoff * 2);
         };
 
         while (run.load()) {
@@ -264,6 +263,7 @@ struct Pipeline::Impl {
             const Route route = state.route();
             if (firstRoute || !(route == openRoute)) {
                 closeAll();
+                cut = true;
                 openRoute = route;
                 firstRoute = false;
                 backoff = 250;
@@ -287,6 +287,7 @@ struct Pipeline::Impl {
                 }
                 if (mxlCreateFlowReader(instance, route.flowId.c_str(), nullptr, &reader) != MXL_STATUS_OK) {
                     reader = nullptr;
+                    closeAll();   // look for the domain again too: it can come back under another path
                     toWaiting("flow_not_found");
                     continue;
                 }
@@ -323,6 +324,7 @@ struct Pipeline::Impl {
             }
             if (!problem.empty()) {
                 // Black on the output; open again in a second (a writer may re-create the flow).
+                cut = true;
                 in.state = "format_mismatch";
                 in.reason = problem;
                 publish();
@@ -339,7 +341,7 @@ struct Pipeline::Impl {
                 closeReader();
                 continue;
             }
-            const uint64_t head = rt.headIndex;
+            const uint64_t head = rt.headIndex == 0 ? MXL_UNDEFINED_INDEX : rt.headIndex;   // 0: a new flow without a grain
             if (head != MXL_UNDEFINED_INDEX && lastHead != MXL_UNDEFINED_INDEX && head > lastHead) {
                 in.grains += head - lastHead;
                 metrics.inc("input_grains_total", {}, (double)(head - lastHead));
@@ -355,6 +357,18 @@ struct Pipeline::Impl {
             else in.state = "running";
             if (in.state != "running") {
                 publish();
+                // No new grains: the flow may be gone or replaced under the same id. MXL compares the
+                // open flow with the file on disk only when a read is too early, so read past the head.
+                mxlGrainInfo g{};
+                uint8_t* p = nullptr;
+                if (mxlFlowReaderGetGrain(reader, head == MXL_UNDEFINED_INDEX ? mxlGetCurrentIndex(&srcRate) : head + 1, 0, &g, &p) == MXL_ERR_FLOW_INVALID) {
+                    ++in.resyncs;
+                    metrics.inc("input_resyncs_total", {});
+                    logInfo("input_replaced", {{"flow", route.flowId}});
+                    closeAll();
+                    backoff = 250;
+                    continue;
+                }
                 pause(10);
                 continue;
             }
@@ -516,6 +530,7 @@ struct Pipeline::Impl {
                 }
                 if (ok) out.n = n;
             }
+            if (ok) cut = false;
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             nextN = n + 1;
             if (!ok) {
@@ -568,6 +583,7 @@ struct Pipeline::Impl {
         std::vector<uint8_t> black(kBytes);
         v210Black(black.data(), kStride, kH);
         const uint8_t* previous = nullptr;
+        uint64_t lastFresh = 0;   // when the last converted picture was written: repeated for FRC_HOLD_MS, then black
         uint64_t index = mxlGetCurrentIndex(&outRate) + 1;
         while (run.load()) {
             state.beatWriter();
@@ -598,10 +614,11 @@ struct Pipeline::Impl {
                     if (l.owns_lock() && o.n == (int64_t)index) {
                         std::memcpy(payload, o.pic.data(), kBytes);
                         fresh = true;
+                        lastFresh = mxlGetTime();
                     }
                 }
                 if (!fresh) {
-                    if (inputLive.load() && previous) {
+                    if (previous && !cut && mxlGetTime() < lastFresh + std::max<uint64_t>(liveSettings().holdMs * 1000000ull, picturesToNs(delayPics, out))) {
                         std::memcpy(payload, previous, kBytes);
                         view.repeated++;
                         metrics.inc("output_frames_repeated_total", {});

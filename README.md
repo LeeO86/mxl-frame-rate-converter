@@ -61,7 +61,7 @@ All settings come from the environment, else from `FRC_CONFIG_FILE` (flat JSON; 
 | `FRC_SNAP` | `0.02` | at once | Copy instead of interpolate when the phase is this close to an input picture |
 | `FRC_ZERO_BONUS` | `1.5` | at once | Bonus of the zero vector, so still areas stay still |
 | `FRC_GPU` | `0` | restart | CUDA device index |
-| `FRC_HOLD_MS` | `1000` | at once | Black output after this long without a new input grain (before: the last picture) |
+| `FRC_HOLD_MS` | `1000` | at once | Black output after this long without a new picture (before: the last picture) |
 | `FRC_STATE_DIR` | `/config` | restart | `config.json`, `routes.json` |
 | `FRC_CONFIG_FILE` | empty | restart | Settings file; empty uses `<FRC_STATE_DIR>/config.json` |
 | `HOST_ID` | host name | restart | Node label and default seed |

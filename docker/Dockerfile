@@ -60,7 +60,7 @@ RUN cmake -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFRC_MXL_REVISION="${MX
         -DFRC_WITH_NMOS=ON -DNMOS_CPP_DIR=/opt/nmos-cpp/Development -DFRC_USE_PREBUILT_WEBUI=ON \
         -DCMAKE_PREFIX_PATH="/opt/mxl;/tmp/mxl/build/vcpkg_installed/x64-linux" \
     && cmake --build /build -j"$(nproc)" \
-    && /build/unit-tests
+    && /build/unit-tests && /build/mxl-tests
 
 FROM nvidia/cuda:${CUDA_VERSION}-base-ubuntu24.04 AS runtime
 ARG MXL_REF=218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7

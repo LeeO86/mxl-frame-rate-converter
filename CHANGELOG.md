@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- An input flow that was removed or replaced under the same id (source restarted, mirror rebuilt) is opened again by itself. Before, the converter kept the old flow, showed `no_signal` and black until the route was switched off and on. It also finds the domain again when it comes back under another path. Each time counts in `input_resyncs_total` and logs `input_replaced`.
+- A source that sends only invalid grains gives black after `FRC_HOLD_MS`; before, the last picture stayed on the output for as long as they came.
+- While a flow is missing, the converter looks for it every 2 s at most (was 5 s, which could also make `/livez` fail for a moment).
+- `input_grains_total` no longer jumps by billions when a flow is opened before its first grain.
+
 ## [1.0.0] - 2026-12-06
 
 First stable release. Everything below is new since the 0.1.0 test release (59.94 → 50 only).
