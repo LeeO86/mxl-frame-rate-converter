@@ -112,7 +112,7 @@ Gaps: OBS-2, NMOS-26, REL-8, REL-9 (and so CON-1).
 | HLT-1 | met | `Api::live()`: heartbeats of the media threads only; lab: 200 without the registry |
 | HLT-2 | met | `Api::notReadyReason()`; `tests/unit/test_api.cpp`, `tests/nmos/amwa.sh`. Limit: the node is looked up in the Query API, so after a kill the record of the previous run can count as registered for the moment before this run registers |
 | HLT-3 | met | Inputs are not part of it |
-| HLT-4 | met | Own HTTP thread, bounded queue per client; lab: 40 WebSocket clients that do not read, slowest `/livez` 22 ms in 30 s, 0 late pictures. Not tested on a fully loaded host |
+| HLT-4 | met | Own HTTP thread, bounded queue per client; lab: 40 WebSocket clients that do not read, slowest `/livez` 22 ms in 30 s, 0 late pictures; 1200 open connections that send nothing: `/livez` answers. Not tested on a fully loaded host |
 | HLT-5 | met | `/livez` 200 and `/readyz` 503 during the GPU set-up (60 s at most) |
 | HLT-6 | met | README "Ports and exit codes"; lab: 75, 78, 143 |
 
@@ -198,7 +198,7 @@ Gaps: OBS-2, NMOS-26, REL-8, REL-9 (and so CON-1).
 | SEC-2 | met | Lab: `--cap-drop ALL --security-opt no-new-privileges` |
 | SEC-3 | met | Lab: `--read-only`; no temporary directory needed (README) |
 | SEC-4 | not applicable | It writes its own domain |
-| SEC-5 | met | No files or archives; a request body is at most 16 MiB |
+| SEC-5 | met | No files or archives; a request body is at most 16 MiB, JSON at most 64 levels deep (`src/util/jsonutil.hpp`, `tests/unit/test_config.cpp`) |
 | RES-1 | met | `docs/performance.md` (CPU part with the CPU type, memory) |
 | RES-2 | not applicable | It does not bind threads to CPUs |
 | RES-3 | not applicable | No memory checks |

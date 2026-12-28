@@ -8,6 +8,7 @@
 - A source that sends only invalid grains gives black after `FRC_HOLD_MS`; before, the last picture stayed on the output for as long as they came.
 - While a flow is missing, the converter looks for it every 2 s at most (was 5 s, which could also make `/livez` fail for a moment).
 - `input_grains_total` no longer jumps by billions when a flow is opened before its first grain.
+- A request with very deep JSON could end the process. JSON with more than 64 levels is now refused (400).
 - `MXL_CLEANUP_ON_EXIT` removes the output domain whenever the directory carries this instance's domain id. Before, it stayed when the directory existed at the start (after a kill, or prepared by somebody else). A directory whose `domain_def.json` has another id at that moment, or that has another domain inside it, is never removed.
 - Dead flows are cleaned up at the start only when the output directory has this instance's domain id. In a directory with another id (`domain_id_mismatch` in the log) the converter still writes its own flow, but leaves the others alone.
 - A domain id that exists twice below the MXL root (origin and mirror on one host): the directory that has the flow is used, not just the first one found. When both have it, the one where it is written now is used; the converter also changes over (1 s after the last grain, looked for once a second; only to a copy whose newest grain is younger than 500 ms) when a killed writer left its files in one directory and the flow goes on in the other. Counts in `input_resyncs_total`, logs `input_other_directory`.
