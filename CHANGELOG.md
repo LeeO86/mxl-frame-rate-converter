@@ -8,6 +8,7 @@
 - A source that sends only invalid grains gives black after `FRC_HOLD_MS`; before, the last picture stayed on the output for as long as they came.
 - While a flow is missing, the converter looks for it every 2 s at most (was 5 s, which could also make `/livez` fail for a moment).
 - `input_grains_total` no longer jumps by billions when a flow is opened before its first grain.
+- A request with very deep JSON could end the process. JSON with more than 64 levels is now refused (400).
 
 ## [1.0.0] - 2026-12-06
 

@@ -1,5 +1,6 @@
 #include "app/state.hpp"
 #include "config/store.hpp"
+#include "util/jsonutil.hpp"
 
 #include <doctest/doctest.h>
 
@@ -84,4 +85,23 @@ TEST_CASE("routes: save and load") {
     CHECK(*back == r);
     CHECK_FALSE(frc::parseRoutes("{\"routes\":3}"));
     std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("json: very deep text is refused, not parsed") {
+    auto repeat = [](const std::string& text, int n) {
+        std::string out;
+        for (int i = 0; i < n; ++i) out += text;
+        return out;
+    };
+    auto ok = [](const std::string& text) {
+        std::string error;
+        frc::json::parse(text, error);
+        return error.empty();
+    };
+    CHECK(ok(repeat("[", 64) + repeat("]", 64)));
+    CHECK(!ok(repeat("[", 65) + repeat("]", 65)));
+    CHECK(!ok(repeat("[", 100000)));
+    CHECK(!ok(repeat("{\"a\":", 60000)));
+    CHECK(ok("{\"a\":\"\\\"" + repeat("[{", 1000) + "\"}"));   // brackets in a string, after an escaped quote
+    CHECK(ok("[" + repeat("[],", 1000) + "[]]"));                  // many, but not deep
 }
