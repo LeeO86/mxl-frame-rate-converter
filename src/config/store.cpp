@@ -1,8 +1,8 @@
 #include "config/store.hpp"
 
+#include "util/atomicfile.hpp"
 #include "util/jsonutil.hpp"
 
-#include <cstdio>
 #include <fstream>
 
 namespace frc {
@@ -27,13 +27,7 @@ std::map<std::string, std::string> readFlatFile(const std::string& path) {
 void writeFlatFile(const std::string& path, const std::map<std::string, std::string>& values) {
     picojson::object obj;
     for (const auto& [key, value] : values) obj[key] = picojson::value(value);
-    const std::string tmp = path + ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::trunc);
-        out << picojson::value(obj).serialize(true);
-        if (!out.flush()) throw ConfigError("cannot write config file " + path);
-    }
-    if (std::rename(tmp.c_str(), path.c_str()) != 0) throw ConfigError("cannot replace config file " + path);
+    if (!writeFileAtomic(path, picojson::value(obj).serialize(true))) throw ConfigError("cannot write config file " + path);
 }
 
 }  // namespace

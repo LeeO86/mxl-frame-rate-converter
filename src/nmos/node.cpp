@@ -128,7 +128,7 @@ void NmosNode::restoreRoute(Route const& route)
     }
 #endif
     std::lock_guard lock{impl_->pendingMu};
-    impl_->subscriptions.push_back(Impl::SubUpdate{route.senderId, route.enable && !route.senderId.empty()});
+    impl_->subscriptions.push_back(Impl::SubUpdate{route.senderId, route.enable});
 }
 
 #if !defined(FRC_WITH_NMOS)
@@ -281,12 +281,18 @@ void NmosNode::start(std::string const& flowId, std::string const& domainId)
                 nmos::experimental::node_implementation()
                     .on_parse_transport_file([](nmos::resource const&, nmos::resource const&, utility::string_t const&, utility::string_t const&,
                                                  slog::base_gate&) -> web::json::value { throw std::runtime_error("MXL does not use a transport file"); })
-                    .on_resolve_auto([](nmos::resource const&, nmos::resource const&, web::json::value& params) {
+                    .on_resolve_auto([this](nmos::resource const& resource, nmos::resource const&, web::json::value& params) {
                         if (!params.is_array() || params.size() == 0)
                         {
                             return;
                         }
                         auto& leg = params.at(0);
+                        if (su(resource.id) == impl_->ids.sender)
+                        {
+                            nmos::details::resolve_auto(leg, U("mxl_domain_id"), [&] { return web::json::value::string(us(impl_->domainId)); });
+                            nmos::details::resolve_auto(leg, U("mxl_flow_id"), [&] { return web::json::value::string(us(impl_->flowId)); });
+                            return;
+                        }
                         nmos::details::resolve_auto(leg, U("mxl_domain_id"), [] { return web::json::value::string(U("00000000-0000-0000-0000-000000000000")); });
                         nmos::details::resolve_auto(leg, U("mxl_flow_id"), [] { return web::json::value::null(); });
                     })
@@ -329,7 +335,7 @@ void NmosNode::start(std::string const& flowId, std::string const& domainId)
                         }
                         {
                             std::lock_guard lock{impl_->pendingMu};
-                            impl_->subscriptions.push_back(Impl::SubUpdate{next.senderId, next.enable && !next.senderId.empty()});
+                            impl_->subscriptions.push_back(Impl::SubUpdate{next.senderId, next.enable});
                         }
                         logInfo("nmos_activation", {{"enable", next.enable ? "true" : "false"}, {"flow", next.flowId}});
                     });
@@ -518,12 +524,17 @@ void NmosNode::start(std::string const& flowId, std::string const& domainId)
     // The listeners may open even where another process holds the port (address reuse): only
     // our own Node API answering with our node id proves the port is ours (else exit 75, §10).
     auto const self = "http://127.0.0.1:" + std::to_string(impl_->config.nmosPort) + "/x-nmos/node/v1.3/self";
-    for (int attempt = 0; attempt < 30; ++attempt)
+    auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < deadline)
     {
         auto const answer = httpGet(self, 500);
         if (answer.status == 200 && answer.body.find(impl_->ids.node) != std::string::npos)
         {
             return;
+        }
+        if (answer.status == 200)
+        {
+            break; // another node
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }

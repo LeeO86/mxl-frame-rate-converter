@@ -10,6 +10,7 @@
 #include "ops/httpserver.hpp"
 #include "ops/metrics.hpp"
 #include "util/logging.hpp"
+#include "util/taiclock.hpp"
 #include "version.hpp"
 #if defined(FRC_HAS_UI)
 #include "ops/webui_generated.hpp"
@@ -77,13 +78,10 @@ int main(int argc, char** argv) {
         std::string gpu;
         frc::Engine::deviceAvailable(config.gpu, &gpu);
         metrics.set("info", {{"version", FRC_VERSION}, {"mxl_revision", FRC_MXL_REVISION}, {"gpu", gpu.empty() ? "none" : gpu}}, 1);
-        // §4.6: the mode that runs; motion without a GPU runs as blend.
-        auto modeLabels = [&](const std::string& m) {
-            const bool noGpu = gpu.empty() && m == "motion";
-            return frc::Labels{{"mode", noGpu ? "blend" : m}, {"reason", noGpu ? "no_gpu" : ""}};
-        };
-        metrics.set("mode", modeLabels(config.mode), 1);
         metrics.set("nmos_registry_up", {}, 0);
+        metrics.set("timing_trusted", {}, frc::timingTrusted() ? 1 : 0);
+        if (!frc::timingTrusted())
+            frc::logError("timing_untrusted", {{"tai_utc_offset", std::to_string(frc::hostTaiOffset())}, {"expected", std::to_string(frc::kTaiMinusUtc)}});
         metrics.inc("nmos_activations_total", {}, 0);
 
         frc::AppState state;
@@ -104,17 +102,12 @@ int main(int argc, char** argv) {
         nmosView.enabled = config.nmosEnable;
         nmosView.nodeId = frc::makeNmosIds(config.nmosSeed).node;
         if (!config.nmosRegistryAddress.empty()) nmosView.registry = config.nmosRegistryAddress + ":" + std::to_string(config.nmosRegistryPort);
+        // Not registered before the first look at the registry below.
+        nmosView.registered = nmosView.registeredOnce = !config.nmosEnable;
         state.setNmos(nmosView);
         frc::Api api(store, state, metrics, frc::BuildInfo{FRC_VERSION, FRC_MXL_REVISION, frc::Engine::cudaVersions()});
-        std::string shownMode = config.mode;
-        api.onConfigApplied([&](const frc::Config& c) {
-            pipeline.applyLive(c);
-            if (c.mode != shownMode) {
-                metrics.remove("mode", modeLabels(shownMode));
-                metrics.set("mode", modeLabels(c.mode), 1);
-                shownMode = c.mode;
-            }
-        });
+        api.onConfigApplied([&](const frc::Config& c) { pipeline.applyLive(c); });
+        frc::Labels modeLabels;
 #if defined(FRC_HAS_UI)
         api.setIndex(std::string(frc::webui::indexHtml()));
 #endif
@@ -141,8 +134,18 @@ int main(int argc, char** argv) {
             if (tick % 10 == 0) {
                 // A Query API lookup, once a second (readiness, §8).
                 nmosView.registered = node.registered();
+                nmosView.registeredOnce |= nmosView.registered;
                 nmosView.activations = activations;
                 state.setNmos(nmosView);
+                metrics.set("timing_trusted", {}, frc::timingTrusted() ? 1 : 0);
+                // §4.6: the mode that runs; motion without a usable GPU runs as blend.
+                const auto cv = state.converter();
+                const frc::Labels labels{{"mode", cv.modeEffective}, {"reason", cv.reason}};
+                if (labels != modeLabels && state.converterBeat().time_since_epoch().count() != 0) {
+                    if (!modeLabels.empty()) metrics.remove("mode", modeLabels);
+                    metrics.set("mode", labels, 1);
+                    modeLabels = labels;
+                }
                 metrics.set("nmos_registry_up", {}, nmosView.registered && !nmosView.registry.empty() ? 1 : 0);
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -154,9 +157,9 @@ int main(int argc, char** argv) {
             for (int i = 0; i < config.shutdownTimeoutS * 10 && !finished; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
             if (!finished) _exit(143);
         });
-        node.stop();   // deregisters first (§10)
+        pipeline.stop();   // media first: writer and reader released (§10)
+        node.stop();       // then the DELETEs in the registry
         http.stop();
-        pipeline.stop();
         if (config.cleanupOnExit) pipeline.removeOwnDomain();
         finished = true;
         watchdog.join();

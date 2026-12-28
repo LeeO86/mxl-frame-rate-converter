@@ -9,6 +9,11 @@
 #include "util/jsonutil.hpp"
 #include "util/logging.hpp"
 
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <mxl/flow.h>
 #include <mxl/mxl.h>
 #include <mxl/time.h>
@@ -102,7 +107,7 @@ struct Pipeline::Impl {
     mxlRational outRate;
     int64_t delayPics;       // D in whole output pictures (§2.1), progressive input
     std::string domainId;
-    bool createdDomain = false;
+    bool ownDomain = false;   // the domain directory carries this instance's id
     std::atomic<bool> run{false};
     std::atomic<bool> cut{true};          // another route or a wrong format: black at once, the last picture is not held
     std::thread conv, writer;
@@ -146,19 +151,30 @@ struct Pipeline::Impl {
 
     void ensureDomain() {
         if (isMirrorDomain(cfg.outputDomainDir)) throw ConfigError("the output domain " + cfg.outputDomainDir + " is a fabrics mirror");
+        domainId = cfg.outputDomainId;
+        ownDomain = true;
+        const auto defPath = std::filesystem::path(cfg.outputDomainDir) / "domain_def.json";
+        if (std::filesystem::exists(defPath)) {
+            const auto existing = readDomainId(cfg.outputDomainDir);
+            ownDomain = existing == domainId;
+            if (existing && !ownDomain) {
+                logError("domain_id_mismatch", {{"path", defPath.string()}, {"file", *existing}, {"configured", domainId}});
+                domainId = *existing;
+            }
+        }
+        writeDomainFiles();
+    }
+
+    // Creates what is missing of the output domain; also later, when somebody removed it.
+    void writeDomainFiles() const {
         std::error_code ec;
         std::filesystem::create_directories(cfg.outputDomainDir, ec);
         if (ec) throw ConfigError("cannot create the output domain " + cfg.outputDomainDir + ": " + ec.message());
-        domainId = cfg.outputDomainId;
         const auto defPath = std::filesystem::path(cfg.outputDomainDir) / "domain_def.json";
         if (!std::filesystem::exists(defPath)) {
             std::ofstream out(defPath);
             out << "{\"id\":\"" << domainId << "\",\"label\":\"mxl-frame-rate-converter\",\"description\":\"Frame rate converter output domain\",\"tags\":{}}\n";
             if (!out.flush()) throw ConfigError("cannot write " + defPath.string());
-            createdDomain = true;
-        } else if (auto existing = readDomainId(cfg.outputDomainDir)) {
-            if (*existing != domainId) logError("domain_id_mismatch", {{"path", defPath.string()}, {"file", *existing}, {"configured", domainId}});
-            domainId = *existing;
         }
         const auto options = std::filesystem::path(cfg.outputDomainDir) / "options.json";
         if (!std::filesystem::exists(options)) {
@@ -204,6 +220,9 @@ struct Pipeline::Impl {
         int backoff = 250;
         InputView in;
         uint64_t lastHead = MXL_UNDEFINED_INDEX;
+        uint64_t lastLook = 0;          // when another directory with the same domain id was last looked for
+        bool ranSinceOpen = true;       // false: opened again after a replacement and no new grain yet
+        uint64_t invalidSince = 0;      // the source sends only invalid grains since then
         std::string metricState;
         int64_t nextN = -1;
         double ewmaMotionMs = 15.0;
@@ -222,6 +241,7 @@ struct Pipeline::Impl {
             reader = nullptr;
             problem.clear();
             lastHead = MXL_UNDEFINED_INDEX;
+            invalidSince = 0;
             for (auto& s : slots) s = GpuSlot{};
             for (auto& s : fieldSlots) s = GpuSlot{};
         };
@@ -230,6 +250,21 @@ struct Pipeline::Impl {
             if (instance) mxlDestroyInstance(instance);
             instance = nullptr;
             openDomainPath.clear();
+        };
+        // Is the routed flow written now in this directory (newest grain younger than 500 ms)? A killed writer leaves its files behind.
+        auto live = [&](const std::string& path) {
+            mxlInstance i = mxlCreateInstance(path.c_str(), nullptr);
+            if (!i) return false;
+            mxlFlowReader r = nullptr;
+            mxlFlowInfo info{};
+            bool written = false;
+            if (mxlCreateFlowReader(i, openRoute.flowId.c_str(), nullptr, &r) == MXL_STATUS_OK) {
+                if (mxlFlowReaderGetInfo(r, &info) == MXL_STATUS_OK && info.runtime.headIndex != 0 && info.runtime.headIndex != MXL_UNDEFINED_INDEX)
+                    written = mxlIndexToTimestamp(&info.config.common.grainRate, info.runtime.headIndex) + 500000000ull > mxlGetTime();
+                mxlReleaseFlowReader(i, r);
+            }
+            mxlDestroyInstance(i);
+            return written;
         };
         auto publish = [&] {
             if (in.state != metricState) {
@@ -266,6 +301,7 @@ struct Pipeline::Impl {
                 cut = true;
                 openRoute = route;
                 firstRoute = false;
+                ranSinceOpen = true;
                 backoff = 250;
                 in = InputView{.route = route, .grains = in.grains, .resyncs = in.resyncs};
             }
@@ -279,7 +315,7 @@ struct Pipeline::Impl {
             }
             if (!reader) {
                 if (!instance) {
-                    auto domain = resolveDomain(cfg.scanPath, route.domainId);
+                    auto domain = resolveDomain(cfg.scanPath, route.domainId, route.flowId, live);
                     if (!domain) { toWaiting("domain_not_found"); continue; }
                     instance = mxlCreateInstance(domain->path.c_str(), nullptr);
                     if (!instance) { toWaiting("domain_not_found"); continue; }
@@ -328,7 +364,7 @@ struct Pipeline::Impl {
                 in.state = "format_mismatch";
                 in.reason = problem;
                 publish();
-                closeReader();
+                closeAll();
                 pause(1000);
                 continue;
             }
@@ -354,7 +390,8 @@ struct Pipeline::Impl {
             if (newestOrigin == 0) { in.state = "waiting"; in.reason = "no_grain"; }
             else if (age > (uint64_t)ls.holdMs * 1000000ull + (uint64_t)delayNs) in.state = "no_signal";
             else if (age > (uint64_t)(3 * picturesToNs(1, src)) + (uint64_t)delayNs) in.state = "holding";
-            else in.state = "running";
+            else { in.state = "running"; ranSinceOpen = true; lastLook = 0; }
+            if (in.state == "running" && invalidSince && now0 > invalidSince + (uint64_t)ls.holdMs * 1000000ull) in.reason = "invalid_grains";
             if (in.state != "running") {
                 publish();
                 // No new grains: the flow may be gone or replaced under the same id. MXL compares the
@@ -362,12 +399,28 @@ struct Pipeline::Impl {
                 mxlGrainInfo g{};
                 uint8_t* p = nullptr;
                 if (mxlFlowReaderGetGrain(reader, head == MXL_UNDEFINED_INDEX ? mxlGetCurrentIndex(&srcRate) : head + 1, 0, &g, &p) == MXL_ERR_FLOW_INVALID) {
+                    closeAll();
+                    // A flow whose files were copied by another tool is never valid for MXL: not a replacement, no busy loop.
+                    if (!ranSinceOpen) { pause(2000); continue; }
+                    ranSinceOpen = false;
                     ++in.resyncs;
                     metrics.inc("input_resyncs_total", {});
                     logInfo("input_replaced", {{"flow", route.flowId}});
-                    closeAll();
                     backoff = 250;
                     continue;
+                }
+                // The files are still there but nobody writes them: the flow may go on in another directory
+                // with the same domain id (origin and mirror). After 1 s without a grain, look once a second.
+                if (age > 1000000000ull && now0 > lastLook + 1000000000ull) {
+                    lastLook = now0;
+                    const auto other = resolveDomain(cfg.scanPath, route.domainId, route.flowId, live);
+                    if (other && other->path != openDomainPath && live(other->path)) {
+                        ++in.resyncs;
+                        metrics.inc("input_resyncs_total", {});
+                        logInfo("input_other_directory", {{"flow", route.flowId}, {"from", openDomainPath}, {"to", other->path}});
+                        closeAll();
+                        continue;
+                    }
                 }
                 pause(10);
                 continue;
@@ -402,6 +455,10 @@ struct Pipeline::Impl {
                     mxlGrainInfo g{};
                     uint8_t* p = nullptr;
                     const mxlStatus st = mxlFlowReaderGetGrain(reader, idx, timeout, &g, &p);
+                    if (st == MXL_STATUS_OK && g.index == idx) {
+                        if (!(g.flags & MXL_GRAIN_FLAG_INVALID)) invalidSince = 0;
+                        else if (!invalidSince) invalidSince = mxlGetTime();
+                    }
                     if (st == MXL_STATUS_OK && p && g.index == idx && !(g.flags & MXL_GRAIN_FLAG_INVALID) && g.grainSize >= grainBytes) {
                         if (g.validSlices >= g.totalSlices) { *payload = p; return true; }
                         if (timeout == 0) return false;   // still being written
@@ -561,21 +618,45 @@ struct Pipeline::Impl {
             logError("output_domain_open_failed", {{"path", cfg.outputDomainDir}});
             return;
         }
-        mxlGarbageCollectFlows(instance);
+        if (ownDomain) mxlGarbageCollectFlows(instance);   // never flows of somebody else
         OutputView view;
         view.domainId = domainId;
         view.flowId = outputFlowId();
         view.format = formatName(kH, out, false);
         mxlFlowWriter writer = nullptr;
+        const std::string flowFile = (std::filesystem::path(cfg.outputDomainDir) / (view.flowId + ".mxl-flow") / "data").string();
+        auto flowInode = [&] {
+            struct stat st {};
+            return ::stat(flowFile.c_str(), &st) == 0 ? (uint64_t)st.st_ino : 0;
+        };
+        uint64_t openInode = 0;
+        int openFile = -1;   // the data file of the open flow
+        auto closeWriter = [&] {
+            // The last writer of a flow deletes it by its path. When another instance has made a new flow there,
+            // a lock on our old file keeps MXL from deleting that one.
+            if (openFile >= 0 && flowInode() != openInode) ::flock(openFile, LOCK_SH | LOCK_NB);
+            if (writer) mxlReleaseFlowWriter(instance, writer);
+            writer = nullptr;
+            if (openFile >= 0) ::close(openFile);
+            openFile = -1;
+        };
         auto open = [&] {
             mxlFlowConfigInfo fc{};
             const std::string def = outputFlowDef(view.flowId, out);
-            if (mxlCreateFlowWriter(instance, def.c_str(), "{\"maxCommitBatchSizeHint\":1}", &writer, &fc, nullptr) != MXL_STATUS_OK) {
+            try {
+                writeDomainFiles();   // another instance that stopped can have removed them
+            } catch (const std::exception& e) {
+                logError("output_domain_failed", {{"error", e.what()}});
+            }
+            if (!instance) instance = mxlCreateInstance(cfg.outputDomainDir.c_str(), nullptr);
+            if (!instance || mxlCreateFlowWriter(instance, def.c_str(), "{\"maxCommitBatchSizeHint\":1}", &writer, &fc, nullptr) != MXL_STATUS_OK) {
                 writer = nullptr;
                 logError("output_flow_failed", {{"flow", view.flowId}});
             } else {
                 logInfo("output_flow", {{"flow", view.flowId}, {"format", view.format}, {"grains", std::to_string(fc.discrete.grainCount)}});
             }
+            openInode = writer ? flowInode() : 0;
+            openFile = writer ? ::open(flowFile.c_str(), O_RDONLY | O_CLOEXEC) : -1;
             view.writing = writer != nullptr;
             state.setOutput(view);
         };
@@ -585,8 +666,31 @@ struct Pipeline::Impl {
         const uint8_t* previous = nullptr;
         uint64_t lastFresh = 0;   // when the last converted picture was written: repeated for FRC_HOLD_MS, then black
         uint64_t index = mxlGetCurrentIndex(&outRate) + 1;
+        uint64_t nextCheck = 0;
         while (run.load()) {
             state.beatWriter();
+            if (const uint64_t now = mxlGetTime(); writer && now > nextCheck) {
+                // Once a second: are the domain and the flow still there? Without the files nobody finds the output.
+                nextCheck = now + 1000000000ull;
+                const bool flowGone = flowInode() != openInode;
+                if (flowGone || !std::filesystem::exists(std::filesystem::path(cfg.outputDomainDir) / "domain_def.json")) {
+                    logWarn("output_domain_lost", {{"path", cfg.outputDomainDir}, {"flow", flowGone ? "lost" : "kept"}});
+                    if (flowGone) {
+                        closeWriter();
+                        mxlDestroyInstance(instance);
+                        instance = nullptr;
+                        open();
+                        index = mxlGetCurrentIndex(&outRate) + 1;
+                        previous = nullptr;
+                        continue;
+                    }
+                    try {
+                        writeDomainFiles();
+                    } catch (const std::exception& e) {
+                        logError("output_domain_failed", {{"error", e.what()}});
+                    }
+                }
+            }
             if (!writer) {
                 std::this_thread::sleep_for(std::chrono::seconds(1));
                 open();
@@ -642,8 +746,8 @@ struct Pipeline::Impl {
             state.setOutput(view);
             ++index;
         }
-        if (writer) mxlReleaseFlowWriter(instance, writer);
-        mxlDestroyInstance(instance);
+        closeWriter();
+        if (instance) mxlDestroyInstance(instance);
     }
 };
 
@@ -670,10 +774,9 @@ void Pipeline::applyLive(const Config& c) {
 }
 
 void Pipeline::removeOwnDomain() {
-    if (!impl_->createdDomain) return;
-    std::error_code ec;
-    std::filesystem::remove_all(impl_->cfg.outputDomainDir, ec);
-    if (ec) logWarn("domain_cleanup_failed", {{"path", impl_->cfg.outputDomainDir}, {"error", ec.message()}});
+    if (!impl_->ownDomain) return;
+    if (const auto reason = removeDomain(impl_->cfg.outputDomainDir, impl_->domainId); !reason.empty())
+        logWarn("domain_cleanup_skipped", {{"path", impl_->cfg.outputDomainDir}, {"reason", reason}});
 }
 
 std::string Pipeline::domainId() const { return impl_->domainId; }

@@ -1,10 +1,12 @@
 #include "app/state.hpp"
 
+#include "util/atomicfile.hpp"
 #include "util/jsonutil.hpp"
 #include "util/logging.hpp"
 
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 
 namespace frc {
 
@@ -45,16 +47,11 @@ std::optional<Route> loadRoute(const std::string& stateDir) {
 }
 
 bool saveRoute(const std::string& stateDir, const Route& route) {
+    // Called by the IS-05 activation and by the import; both use the same temporary file.
+    static std::mutex mutex;
+    std::lock_guard lock{mutex};
     const auto path = std::filesystem::path(stateDir) / "routes.json";
-    const std::string tmp = path.string() + ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::trunc);
-        out << routeJson(route) << "\n";
-        if (!out.flush()) return false;
-    }
-    std::error_code ec;
-    std::filesystem::rename(tmp, path, ec);
-    return !ec;
+    return writeFileAtomic(path.string(), routeJson(route) + "\n");
 }
 
 }  // namespace frc

@@ -51,7 +51,8 @@ struct OutputView {
 
 struct NmosView {
     bool enabled = false;
-    bool registered = true;   // true without a registry
+    bool registered = true;   // now; true without a registry
+    bool registeredOnce = true;   // at least once since the start (/readyz)
     std::string registry;     // host:port, empty without one
     std::string nodeId;
     std::uint64_t activations = 0;

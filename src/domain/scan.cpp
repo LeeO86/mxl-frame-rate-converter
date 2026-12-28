@@ -2,6 +2,10 @@
 
 #include "util/jsonutil.hpp"
 
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+
 #include <filesystem>
 #include <fstream>
 
@@ -94,15 +98,82 @@ std::vector<DomainInfo> scanDomains(std::string const& root)
     return out;
 }
 
-std::optional<DomainInfo> resolveDomain(std::string const& root, std::string const& id)
+std::optional<DomainInfo> resolveDomain(std::string const& root, std::string const& id, std::string const& flowId,
+    std::function<bool(std::string const&)> const& live)
 {
+    std::vector<DomainInfo> withFlow, without;
     for (auto const& domain : scanDomains(root))
     {
         if (domain.id == id)
         {
-            return domain;
+            std::error_code ec;
+            bool const hasFlow = std::filesystem::exists(std::filesystem::path(domain.path) / (flowId + ".mxl-flow"), ec);
+            (hasFlow ? withFlow : without).push_back(domain);
         }
     }
-    return std::nullopt;
+    auto const& candidates = withFlow.empty() ? without : withFlow;
+    std::optional<DomainInfo> best;
+    int bestRank = -1;
+    for (auto const& domain : candidates)
+    {
+        bool const isLive = withFlow.size() > 1 && live && live(domain.path);
+        int const rank = (isLive ? 2 : 0) + (domain.mirror ? 0 : 1);
+        if (rank > bestRank)
+        {
+            best = domain;
+            bestRank = rank;
+        }
+    }
+    return best;
+}
+
+bool hasActiveWriter(std::string const& domainDir)
+{
+    std::error_code ec;
+    for (auto const& entry : std::filesystem::directory_iterator(domainDir, ec))
+    {
+        if (entry.path().extension() != ".mxl-flow")
+        {
+            continue;
+        }
+        int const fd = ::open((entry.path() / "data").c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0)
+        {
+            continue;
+        }
+        bool const active = ::flock(fd, LOCK_EX | LOCK_NB) != 0;
+        ::close(fd);
+        if (active)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string removeDomain(std::string const& domainDir, std::string const& id)
+{
+    if (readDomainId(domainDir) != id)
+    {
+        return "its id is not the id of this instance";
+    }
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(domainDir, ec), end; !ec && it != end; it.increment(ec))
+    {
+        std::error_code missing;
+        if (std::filesystem::exists(it->path() / "domain_def.json", missing))
+        {
+            return "it contains another domain";
+        }
+    }
+    if (!ec && hasActiveWriter(domainDir))
+    {
+        return "another process writes a flow in it";
+    }
+    if (!ec)
+    {
+        std::filesystem::remove_all(domainDir, ec);
+    }
+    return ec ? ec.message() : std::string{};
 }
 } // namespace frc

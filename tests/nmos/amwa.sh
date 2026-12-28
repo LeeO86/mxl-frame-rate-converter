@@ -132,6 +132,28 @@ for suite in IS-04-01 IS-05-01 IS-05-02 BCP-007-03-01; do
     stop_node
 done
 
+# Life cycle: SIGTERM ends with 143 and removes the own domain, a restart has the same ids, and
+# a registry that is lost later does not change /readyz.
+start_node life-1
+info="$(curl -fsS "http://127.0.0.1:$WEB_PORT/api/v1/info")"
+root="${ROOTS[-1]}"
+[[ -d "$root/mxl/frc" ]] || { log "FAIL: no output domain"; exit 1; }
+kill -TERM "$NODE_PID"
+rc=0
+wait "$NODE_PID" || rc=$?
+NODE_PID=""
+[[ "$rc" == 143 && ! -e "$root/mxl/frc" ]] || { log "FAIL: SIGTERM gave exit $rc, own domain: $(ls -d "$root/mxl/frc" 2>/dev/null || echo gone)"; exit 1; }
+start_node life-2
+[[ "$(curl -fsS "http://127.0.0.1:$WEB_PORT/api/v1/info")" == "$info" ]] || { log "FAIL: other ids after a restart"; exit 1; }
+if [[ -z "${AMWA_REGISTRY_EXTERNAL:-}" ]]; then
+    docker pause mxl-frc-amwa-registry >/dev/null
+    timeout 15 bash -c "until curl -fsS http://127.0.0.1:$WEB_PORT/readyz | grep -q '\"nmos_registered\":false'; do sleep 0.5; done" ||
+        { log "FAIL: /readyz without the registry"; exit 1; }
+    docker unpause mxl-frc-amwa-registry >/dev/null
+fi
+stop_node
+log "life cycle ok"
+
 # The last node stopped with SIGTERM: it and its devices must be gone from the registry.
 # UUIDv5 in the URL namespace of mxl-frc/<seed>/node (SPECIFICATION §6.1).
 node_id=$(python3 -c "import uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, 'mxl-frc/amwa-ci/node'))")

@@ -29,7 +29,8 @@ TEST_CASE("api: probes, status, config") {
     std::string appliedMode;
     api.onConfigApplied([&](const frc::Config& c) { appliedMode = c.mode; });
 
-    CHECK(api.handle(req("GET", "/livez")).status == 503);   // no heartbeats yet
+    CHECK(api.handle(req("GET", "/livez")).status == 200);   // starting: no heartbeats yet
+    CHECK(api.handle(req("GET", "/readyz")).body.find("\"reason\":\"starting\"") != std::string::npos);
     state.beatConverter();
     state.beatWriter();
     CHECK(api.handle(req("GET", "/livez")).status == 200);
@@ -45,9 +46,17 @@ TEST_CASE("api: probes, status, config") {
     CHECK(api.handle(req("GET", "/")).body.find("Frame Rate Converter") != std::string::npos);
     CHECK(api.handle(req("GET", "/api/v1/info")).body.find("\"receiver_id\":\"" + frc::makeNmosIds(store.effectiveConfig().nmosSeed).receiver) != std::string::npos);
     frc::NmosView nm;
-    nm.registered = false;   // a registry that does not know the node yet
+    nm.registered = nm.registeredOnce = false;   // a registry that does not know the node yet
     state.setNmos(nm);
     CHECK(api.handle(req("GET", "/readyz")).status == 503);
+    CHECK(api.handle(req("GET", "/readyz")).body.find("\"reason\":\"not registered yet\"") != std::string::npos);
+    nm.registered = nm.registeredOnce = true;
+    state.setNmos(nm);
+    CHECK(api.handle(req("GET", "/readyz")).status == 200);
+    nm.registered = false;   // the registry is lost later: still ready, but the body shows it
+    state.setNmos(nm);
+    CHECK(api.handle(req("GET", "/readyz")).status == 200);
+    CHECK(api.handle(req("GET", "/readyz")).body.find("\"nmos_registered\":false") != std::string::npos);
     state.setNmos(frc::NmosView{});
 
     auto put = api.handle(req("PUT", "/api/v1/config", "{\"FRC_MODE\":\"blend\"}"));
