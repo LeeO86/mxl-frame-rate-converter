@@ -133,7 +133,7 @@ endif()
 if(FRC_BUILD_TESTS)
     enable_testing()
     add_executable(unit-tests tests/unit/main.cpp tests/unit/test_timing.cpp tests/unit/test_v210.cpp tests/unit/test_config.cpp
-        tests/unit/test_api.cpp)
+        tests/unit/test_api.cpp tests/unit/test_http.cpp)
     target_include_directories(unit-tests PRIVATE third_party)
     target_link_libraries(unit-tests PRIVATE frc-core)
     add_test(NAME unit-tests COMMAND unit-tests)
