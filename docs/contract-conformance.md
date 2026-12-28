@@ -2,7 +2,7 @@
 
 State: version 1.0.0 plus "Unreleased" in the CHANGELOG, contract version 1.0 (27 December 2026). "Lab" means checked by hand with this code on one A16 GPU host. Requirements for the platform (PLT) are not listed.
 
-Gaps: OBS-2, NMOS-26, REL-8, REL-9 (and so CON-1).
+Gaps: OBS-2, NMOS-26, HLT-4, REL-8, REL-9 (and so CON-1).
 
 ## 1. Conformance
 
@@ -112,7 +112,7 @@ Gaps: OBS-2, NMOS-26, REL-8, REL-9 (and so CON-1).
 | HLT-1 | met | `Api::live()`: heartbeats of the media threads only; lab: 200 without the registry |
 | HLT-2 | met | `Api::notReadyReason()`; `tests/unit/test_api.cpp`, `tests/nmos/amwa.sh`. Limit: the node is looked up in the Query API, so after a kill the record of the previous run can count as registered for the moment before this run registers |
 | HLT-3 | met | Inputs are not part of it |
-| HLT-4 | met | Own HTTP thread, bounded queue per client; lab: 40 WebSocket clients that do not read, slowest `/livez` 22 ms in 30 s, 0 late pictures; 1200 open connections that send nothing: `/livez` answers. Not tested on a fully loaded host |
+| HLT-4 | gap | Own HTTP thread, bounded queue per client; lab: 40 WebSocket clients that do not read, slowest `/livez` 22 ms in 30 s, 0 late pictures; 1200 idle connections on the web port with 1024 open files allowed: `/livez` answers (at most 256 are kept; `tests/unit/test_http.cpp`). Gap: 1200 idle connections on the NMOS port (nmos-cpp, no limit) use up the open files, and `/livez` does not answer until they close. Not tested on a fully loaded host |
 | HLT-5 | met | `/livez` 200 and `/readyz` 503 during the GPU set-up (60 s at most) |
 | HLT-6 | met | README "Ports and exit codes"; lab: 75, 78, 143 |
 
