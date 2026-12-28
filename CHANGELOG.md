@@ -1,36 +1,35 @@
 # Changelog
 
-## [Unreleased]
+## [1.1.0] - 2026-12-28
 
-### Fixed
-
-- An input flow that was removed or replaced under the same id (source restarted, mirror rebuilt) is opened again by itself. Before, the converter kept the old flow, showed `no_signal` and black until the route was switched off and on. It also finds the domain again when it comes back under another path. Each time counts in `input_resyncs_total` and logs `input_replaced`.
-- A source that sends only invalid grains gives black after `FRC_HOLD_MS`; before, the last picture stayed on the output for as long as they came.
-- While a flow is missing, the converter looks for it every 2 s at most (was 5 s, which could also make `/livez` fail for a moment).
-- `input_grains_total` no longer jumps by billions when a flow is opened before its first grain.
-- A request with very deep JSON could end the process. JSON with more than 64 levels is now refused (400).
-- Many idle connections could keep the probes from answering. The web server keeps at most 256 connections and closes the quietest one for a new one, a WebSocket last.
-- `MXL_CLEANUP_ON_EXIT` removes the output domain whenever the directory carries this instance's domain id. Before, it stayed when the directory existed at the start (after a kill, or prepared by somebody else). A directory whose `domain_def.json` has another id at that moment, or that has another domain inside it, is never removed.
-- Two instances with the same settings that overlap (old and new pod): the one that stops keeps the output domain when another process still writes a flow in it (`domain_cleanup_skipped` in the log). A start that fails removes nothing.
-- When the output domain or the output flow is removed while the converter runs (for example by 1.0.0 that stops), it is made again within about a second (`output_domain_lost` in the log); two running instances then agree on one new flow. Before, the converter wrote into deleted files until a restart.
-- The check at the start that the NMOS port is really ours waits up to 10 s (was about 3 s, too short on a loaded host). When another node answers there, the start still ends at once with exit code 75.
-- Dead flows are cleaned up at the start only when the output directory has this instance's domain id. In a directory with another id (`domain_id_mismatch` in the log) the converter still writes its own flow, but leaves the others alone.
-- A domain id that exists twice below the MXL root (origin and mirror on one host): the directory that has the flow is used, not just the first one found. When both have it, the one where it is written now is used; the converter also changes over (1 s after the last grain, looked for once a second; only to a copy whose newest grain is younger than 500 ms) when a killed writer left its files in one directory and the flow goes on in the other. Counts in `input_resyncs_total`, logs `input_other_directory`.
-- A dead flow whose files were copied by another tool no longer makes the converter open it again without a pause (MXL calls such a copy invalid every time).
-- NMOS: `auto` in a PATCH of the sender gives its real domain and flow (was a zero domain and no flow); the receiver's IS-04 subscription is `active` also when it was routed without a `sender_id`.
-- The metric `mode` shows `blend` when the GPU is there but cannot be set up (for example its memory is full).
+The input comes back by itself after a source restart, old and new instances can overlap during an update, and the probes no longer depend on the registry. No setting was added, removed or got a new default.
 
 ### Changed
 
-- `/readyz` stays at 200 when the registry is lost after the node was registered once. The body has `nmos_registered`, `timing_trusted` and, with 503, the `reason`. It is 503 until the first registration; before, it could be 200 for a moment at the start.
+- `/readyz` stays 200 when the registry is lost after the node was registered once. To see a lost registry, use the metric `mxl_frc_nmos_registry_up`. The body has `nmos_registered`, `timing_trusted` and, with 503, the `reason`. It is 503 until the first registration; before, it could be 200 for a moment at the start.
 - `/livez` is 200 during the start (GPU set-up, 60 s at most) instead of 503.
+- A source that sends only invalid grains gives black after `FRC_HOLD_MS`, and the status `input.reason` is `invalid_grains`. Before, the last picture stayed for as long as they came.
+- `MXL_CLEANUP_ON_EXIT` removes the output domain whenever the directory carries this instance's domain id, also when the directory existed at the start. It stays when its `domain_def.json` has another id, when another domain is inside it, or when another process still writes a flow in it (`domain_cleanup_skipped` in the log).
+- Dead flows are cleaned up at the start only when the output directory has this instance's domain id. In a directory with another id (`domain_id_mismatch` in the log) the converter still writes its own flow, but leaves the others alone.
 - Shutdown order: first media stops, then the node leaves the registry, then the own output domain is removed.
+- The web server keeps at most 256 connections. For a new one it closes the quietest one, a WebSocket last, so the probes keep answering.
+- The check at the start that the NMOS port is really ours waits up to 10 s (was about 3 s). When another node answers there, the start still ends at once with exit code 75.
+
+### Fixed
+
+- An input flow that was removed or replaced under the same id (source restarted, mirror rebuilt) is opened again by itself, also when its domain comes back under another path. Before, the output stayed black until the route was switched off and on. Counts in `input_resyncs_total`, logs `input_replaced`.
+- A domain id that exists twice below the MXL root (origin and mirror on one host): the directory where the flow is written now is used. The converter also changes over about 1 s after the last grain when the flow goes on in the other directory. Counts in `input_resyncs_total`, logs `input_other_directory`.
+- While a flow is missing, the converter looks for it every 2 s at most (was 5 s, which could also make `/livez` fail for a moment). A dead flow whose files were copied by another tool is no longer opened again without a pause.
+- When the output domain or the output flow is removed while the converter runs, it is made again within about a second (`output_domain_lost` in the log). Before, the converter wrote into deleted files until a restart.
+- A malformed request is refused (400).
+- `input_grains_total` no longer jumps by billions when a flow is opened before its first grain.
+- The metric `mode` shows `blend` when the GPU is there but cannot be set up (for example its memory is full).
+- NMOS: `auto` in a PATCH of the sender gives its real domain and flow; the receiver's IS-04 subscription is `active` also when it was routed without a `sender_id`.
 - `config.json` and `routes.json` are synced to disk before they replace the old file; an import and an activation at the same time no longer share the temporary file.
-- The links to the raw NMOS resources in the web UI use the announced address (`NMOS_HOST_ADDRESS`), so they also work when the page comes through a proxy.
+- The links to the raw NMOS resources in the web UI use the announced address (`NMOS_HOST_ADDRESS`), so they also work through a proxy.
 
 ### Added
 
-- Status `input.reason` is `invalid_grains` when the source runs but sent only invalid grains for `FRC_HOLD_MS` (the output is black).
 - Metric `timing_trusted` and an error in the log when the host clock's TAI offset is not 37 s.
 - `docs/contract-conformance.md`: the media function contract, requirement by requirement.
 - CI checks the life cycle: exit code 143, own domain removed, the same ids after a restart, `/readyz` without the registry.
