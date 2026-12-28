@@ -55,7 +55,7 @@ Delay 50 is too short for the A16: use 80 there.
 
 ### 1080p50 → 1080p59.94 on the A16, every output picture checked
 
-Unreleased code after 1.0.0, 3 minutes each, one A16 GPU, host load 7–21 of 48 threads. The source writes its picture number as a grey level into a strip, so the time of the content can be read back from every output picture. The synthetic scene has a hard cut every 1.2 s.
+Code of 1.1.0 before the release, 3 minutes each, one A16 GPU, host load 7–21 of 48 threads. The source writes its picture number as a grey level into a strip, so the time of the content can be read back from every output picture. The synthetic scene has a hard cut every 1.2 s.
 
 | Run | Delay `D` | Age of the content (1st to 99th percentile) | Late | Repeated | Blended instead of motion | Average / max per picture |
 | --- | --- | --- | --- | --- | --- | --- |

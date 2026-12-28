@@ -1,6 +1,6 @@
 # mxl-frame-rate-converter — Specification
 
-Status: 1.0 (1.0.0: any progressive rate pair, 1080i input; the 0.1.0 test release had 59.94 → 50)
+Status: 1.1.0 (since 1.0.0: any progressive rate pair, 1080i input; the 0.1.0 test release had 59.94 → 50)
 Repository: `LeeO86/mxl-frame-rate-converter`
 Aligns with: the media function guideline G1–G14 and the platform conventions as written out in `LeeO86/mxl-audio-mixer` SPECIFICATION Appendices A and B, and the siblings `LeeO86/mxl-scopes` (spec structure, CUDA notes), `mxl-color-corrector` (one input, one output, same raster), `mxl-multiviewer` (TAI-paced writer, flow re-open).
 
