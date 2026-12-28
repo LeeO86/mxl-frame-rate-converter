@@ -266,6 +266,27 @@ TEST_CASE("clean-up happens only in the own output domain") {
     });
     CHECK(!std::filesystem::exists(out));
 
+    // The flow is removed once while both run: they agree on one new flow and do not delete each other's again and again.
+    runOnce([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));   // the two look at different moments
+        runOnce([&] {
+            const std::string flow = out + "/" + frc::makeNmosIds(config.nmosSeed).flow("1920x1080p25") + ".mxl-flow";
+            auto inode = [&] {
+                struct stat st {};
+                return ::stat((flow + "/data").c_str(), &st) == 0 ? st.st_ino : 0;
+            };
+            std::filesystem::remove_all(flow);
+            std::this_thread::sleep_for(std::chrono::seconds(4));
+            const auto settled = inode();
+            CHECK(settled != 0);
+            int changes = 0;
+            for (int i = 0; i < 600; ++i, std::this_thread::sleep_for(std::chrono::milliseconds(10))) changes += inode() != settled;
+            CHECK(changes == 0);
+        });
+        CHECK(frc::hasActiveWriter(out));   // the other one stopped, the flow is still there
+    });
+    CHECK(!std::filesystem::exists(out));
+
     // Somebody removes the domain while the converter runs (an older version that stops): it is made again.
     runOnce([&] {
         std::filesystem::remove_all(out);

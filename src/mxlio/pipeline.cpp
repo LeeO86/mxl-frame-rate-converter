@@ -9,7 +9,10 @@
 #include "util/jsonutil.hpp"
 #include "util/logging.hpp"
 
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <mxl/flow.h>
 #include <mxl/mxl.h>
@@ -627,6 +630,16 @@ struct Pipeline::Impl {
             return ::stat(flowFile.c_str(), &st) == 0 ? (uint64_t)st.st_ino : 0;
         };
         uint64_t openInode = 0;
+        int openFile = -1;   // the data file of the open flow
+        auto closeWriter = [&] {
+            // The last writer of a flow deletes it by its path. When another instance has made a new flow there,
+            // a lock on our old file keeps MXL from deleting that one.
+            if (openFile >= 0 && flowInode() != openInode) ::flock(openFile, LOCK_SH | LOCK_NB);
+            if (writer) mxlReleaseFlowWriter(instance, writer);
+            writer = nullptr;
+            if (openFile >= 0) ::close(openFile);
+            openFile = -1;
+        };
         auto open = [&] {
             mxlFlowConfigInfo fc{};
             const std::string def = outputFlowDef(view.flowId, out);
@@ -643,6 +656,7 @@ struct Pipeline::Impl {
                 logInfo("output_flow", {{"flow", view.flowId}, {"format", view.format}, {"grains", std::to_string(fc.discrete.grainCount)}});
             }
             openInode = writer ? flowInode() : 0;
+            openFile = writer ? ::open(flowFile.c_str(), O_RDONLY | O_CLOEXEC) : -1;
             view.writing = writer != nullptr;
             state.setOutput(view);
         };
@@ -662,8 +676,7 @@ struct Pipeline::Impl {
                 if (flowGone || !std::filesystem::exists(std::filesystem::path(cfg.outputDomainDir) / "domain_def.json")) {
                     logWarn("output_domain_lost", {{"path", cfg.outputDomainDir}, {"flow", flowGone ? "lost" : "kept"}});
                     if (flowGone) {
-                        mxlReleaseFlowWriter(instance, writer);
-                        writer = nullptr;
+                        closeWriter();
                         mxlDestroyInstance(instance);
                         instance = nullptr;
                         open();
@@ -733,7 +746,7 @@ struct Pipeline::Impl {
             state.setOutput(view);
             ++index;
         }
-        if (writer) mxlReleaseFlowWriter(instance, writer);
+        closeWriter();
         if (instance) mxlDestroyInstance(instance);
     }
 };
