@@ -35,7 +35,7 @@ Gaps: OBS-2, NMOS-26, HLT-4, REL-8, REL-9 (and so CON-1).
 | MXL-2 | met | `Pipeline::Impl::ensureDomain()` |
 | MXL-3 | met | Lab: error `domain_id_mismatch`, file unchanged |
 | MXL-4 | met | Only `MXL_OUTPUT_DOMAIN_DIR` is written; a mirror as output domain is refused. Limit: when the directory already has a `domain_def.json` with another id, the converter logs `domain_id_mismatch` and still writes its flow (and `options.json`, if there is none) there |
-| MXL-5 | met | `ensureDomain()` writes `domain_def.json` and `options.json` only when they are missing |
+| MXL-5 | met | `writeDomainFiles()` writes `domain_def.json` and `options.json` only when they are missing; looked at once a second |
 | MXL-6 | met | No `hostIPC` in `deploy/k8s/deployment.yaml`; lab: separate containers with only the MXL root in common |
 | MXL-7 | met | `video/v210` in and out |
 | MXL-8 | met | Flow id from seed and format; README "Inputs and output" |
@@ -121,7 +121,7 @@ Gaps: OBS-2, NMOS-26, HLT-4, REL-8, REL-9 (and so CON-1).
 | Requirement | Status | Evidence or reason |
 | --- | --- | --- |
 | SHD-1 | met | End of `src/main.cpp`; `tests/nmos/amwa.sh` |
-| SHD-2 | met | `removeDomain()` reads the id again and leaves a directory with another domain inside; `tests/mxl/test_reopen.cpp` |
+| SHD-2 | met | `removeDomain()` reads the id again and leaves a directory with another domain inside, or with a flow that another process writes; `tests/mxl/test_reopen.cpp`, lab: two instances with the same settings, the second one stopped or ended with 75 |
 | SHD-3 | not applicable | No child processes or long jobs |
 | SHD-4 | met | Lab: 7 s with a registry that does not answer (limit 10 s) |
 | SHD-5 | met | Lab: SIGKILL and start, same ids, input runs, domain removed at the next clean end |

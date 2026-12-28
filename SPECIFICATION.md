@@ -262,7 +262,7 @@ Prefix `mxl_frc_`: `info{version,mxl_revision,gpu}`, `conversion{input,output,de
 
 ## 10. Process lifecycle
 
-As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback logged) → output domain → bind ports (75) → restore route → threads → register. SIGTERM: stop media and release MXL, deregister, remove the own output domain (`MXL_CLEANUP_ON_EXIT`, only when its `domain_def.json` has this instance's id and no other domain is inside), exit 143.
+As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback logged) → output domain → bind ports (75) → restore route → threads → register. SIGTERM: stop media and release MXL, deregister, remove the own output domain (`MXL_CLEANUP_ON_EXIT`, only when its `domain_def.json` has this instance's id, no other domain is inside and no other process writes a flow there), exit 143.
 
 ## 11. Deployment
 

@@ -2,6 +2,10 @@
 
 #include "util/jsonutil.hpp"
 
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+
 #include <filesystem>
 #include <fstream>
 
@@ -123,11 +127,35 @@ std::optional<DomainInfo> resolveDomain(std::string const& root, std::string con
     return best;
 }
 
-bool removeDomain(std::string const& domainDir, std::string const& id)
+bool hasActiveWriter(std::string const& domainDir)
+{
+    std::error_code ec;
+    for (auto const& entry : std::filesystem::directory_iterator(domainDir, ec))
+    {
+        if (entry.path().extension() != ".mxl-flow")
+        {
+            continue;
+        }
+        int const fd = ::open((entry.path() / "data").c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0)
+        {
+            continue;
+        }
+        bool const active = ::flock(fd, LOCK_EX | LOCK_NB) != 0;
+        ::close(fd);
+        if (active)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string removeDomain(std::string const& domainDir, std::string const& id)
 {
     if (readDomainId(domainDir) != id)
     {
-        return false;
+        return "its id is not the id of this instance";
     }
     std::error_code ec;
     for (std::filesystem::directory_iterator it(domainDir, ec), end; !ec && it != end; it.increment(ec))
@@ -135,14 +163,17 @@ bool removeDomain(std::string const& domainDir, std::string const& id)
         std::error_code missing;
         if (std::filesystem::exists(it->path() / "domain_def.json", missing))
         {
-            return false;
+            return "it contains another domain";
         }
     }
-    if (ec)
+    if (!ec && hasActiveWriter(domainDir))
     {
-        return false;
+        return "another process writes a flow in it";
     }
-    std::filesystem::remove_all(domainDir, ec);
-    return !ec;
+    if (!ec)
+    {
+        std::filesystem::remove_all(domainDir, ec);
+    }
+    return ec ? ec.message() : std::string{};
 }
 } // namespace frc

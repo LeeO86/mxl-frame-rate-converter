@@ -3,8 +3,10 @@
 // the converter runs with the CPU blend, a writer in this process is the source.
 #include "app/state.hpp"
 #include "config/config.hpp"
+#include "domain/scan.hpp"
 #include "engine/v210.hpp"
 #include "mxlio/pipeline.hpp"
+#include "nmos/ids.hpp"
 #include "ops/metrics.hpp"
 
 #include <mxl/flow.h>
@@ -21,6 +23,8 @@
 #include <fstream>
 #include <functional>
 #include <thread>
+
+#include <sys/stat.h>
 
 namespace {
 
@@ -249,6 +253,27 @@ TEST_CASE("clean-up happens only in the own output domain") {
     runOnce([&] { std::ofstream(def) << other; });
     CHECK(std::filesystem::exists(def));
     std::filesystem::remove_all(out);
+
+    // Two instances with the same settings (old and new pod): the one that stops first keeps the domain.
+    runOnce([&] {
+        const std::string data = out + "/" + frc::makeNmosIds(config.nmosSeed).flow("1920x1080p25") + ".mxl-flow/data";
+        struct stat before {}, after {};
+        REQUIRE(::stat(data.c_str(), &before) == 0);
+        runOnce([] {});
+        CHECK(std::filesystem::exists(def));
+        CHECK(::stat(data.c_str(), &after) == 0);
+        CHECK(before.st_ino == after.st_ino);
+    });
+    CHECK(!std::filesystem::exists(out));
+
+    // Somebody removes the domain while the converter runs (an older version that stops): it is made again.
+    runOnce([&] {
+        std::filesystem::remove_all(out);
+        CHECK(waitFor(5, [&] { return std::filesystem::exists(def) && frc::hasActiveWriter(out); }));
+        std::filesystem::remove(def);
+        CHECK(waitFor(5, [&] { return std::filesystem::exists(def); }));
+    });
+    CHECK(!std::filesystem::exists(out));
 
     // Another domain inside the directory (MXL_OUTPUT_DOMAIN_DIR set to the MXL root by mistake).
     std::filesystem::create_directories(out + "/cam1");

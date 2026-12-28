@@ -25,7 +25,10 @@ std::optional<DomainInfo> resolveDomain(std::string const& root, std::string con
     std::function<bool(std::string const& domainDir)> const& live = {});
 bool isMirrorDomain(std::string const& domainDir);
 std::optional<std::string> readDomainId(std::string const& domainDir);
-// Removes the directory only when it still has this id and no directory in it is a domain of its own.
-// False when it was left as it is or could not be removed.
-bool removeDomain(std::string const& domainDir, std::string const& id);
+// True when a process has a flow of this domain open for writing: MXL writers hold a shared lock on the
+// flow's data file, readers none (mxlGarbageCollectFlows tests the same way).
+bool hasActiveWriter(std::string const& domainDir);
+// Removes the directory only when it still has this id, no directory in it is a domain of its own and nobody
+// writes a flow in it. Returns "" when it is gone, else the reason.
+std::string removeDomain(std::string const& domainDir, std::string const& id);
 } // namespace frc

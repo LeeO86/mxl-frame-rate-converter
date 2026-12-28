@@ -69,7 +69,7 @@ All settings come from the environment, else from `FRC_CONFIG_FILE` (flat JSON; 
 | `MXL_OUTPUT_DOMAIN_DIR` | `<scan path>/frc-<seed short>` | restart | Own output domain |
 | `MXL_OUTPUT_DOMAIN_ID` | from `NMOS_SEED` | restart | Output domain id (UUID) |
 | `MXL_HISTORY_DURATION_NS` | `200000000` | restart | History of a new output domain |
-| `MXL_CLEANUP_ON_EXIT` | `false` | restart | Remove the output domain on exit (only if its `domain_def.json` has this instance's domain id and no other domain is inside) |
+| `MXL_CLEANUP_ON_EXIT` | `false` | restart | Remove the output domain on exit (only if its `domain_def.json` has this instance's domain id, no other domain is inside and no other process writes there) |
 | `NMOS_ENABLE` | `true` | restart | NMOS node on or off |
 | `NMOS_REGISTRY_ADDRESS`, `NMOS_REGISTRY_PORT` | empty, `3210` | restart | Static registry; empty: no registration |
 | `NMOS_QUERY_ADDRESS`, `NMOS_QUERY_PORT` | registry address, registry port + 1 | restart | Query API, used by `/readyz` |
