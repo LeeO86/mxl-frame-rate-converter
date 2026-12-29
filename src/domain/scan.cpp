@@ -1,6 +1,7 @@
 #include "domain/scan.hpp"
 
 #include "util/jsonutil.hpp"
+#include "util/uuid.hpp"
 
 #include <fcntl.h>
 #include <sys/file.h>
@@ -30,6 +31,14 @@ std::optional<picojson::value> readJson(std::filesystem::path const& file)
     return root;
 }
 
+// The id in small letters: the same UUID can be written with capital letters.
+std::optional<std::string> idOf(picojson::value const& root)
+{
+    auto const id = json::fieldString(root, "id");
+    auto const uuid = parseUuid(id.value_or(""));
+    return uuid ? uuid : id;
+}
+
 bool mirrorFlag(picojson::value const& root)
 {
     if (!root.is<picojson::object>())
@@ -55,7 +64,7 @@ std::optional<std::string> readDomainId(std::string const& domainDir)
     {
         return std::nullopt;
     }
-    return json::fieldString(*root, "id");
+    return idOf(*root);
 }
 
 bool isMirrorDomain(std::string const& domainDir)
@@ -83,7 +92,7 @@ std::vector<DomainInfo> scanDomains(std::string const& root)
         {
             continue;
         }
-        auto const id = json::fieldString(*def, "id");
+        auto const id = idOf(*def);
         if (!id || id->empty())
         {
             continue;
