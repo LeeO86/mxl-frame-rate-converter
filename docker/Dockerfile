@@ -61,7 +61,8 @@ RUN cmake -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFRC_MXL_REVISION="${MX
         -DCMAKE_PREFIX_PATH="/opt/mxl;/tmp/mxl/build/vcpkg_installed/x64-linux" \
     && cmake --build /build -j"$(nproc)" \
     && /build/unit-tests && /build/mxl-tests
-RUN LD_LIBRARY_PATH=/opt/mxl/lib python3 tests/integration/sender_enable.py /build/mxl-frame-rate-converter
+# In memory: on a slow disk a new flow takes longer than the second the test allows.
+RUN --mount=type=tmpfs,target=/run/mxl TMPDIR=/run/mxl LD_LIBRARY_PATH=/opt/mxl/lib python3 tests/integration/sender_enable.py /build/mxl-frame-rate-converter
 COPY docker/third-party.sh docker/
 COPY web/package-lock.json web/
 COPY --from=webui /web/node_modules/vue/LICENSE /tmp/vue-LICENSE
