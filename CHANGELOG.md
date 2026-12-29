@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-29
+
 Changes to know before the update:
 
 - **The sender can now really be switched off by NMOS.** IS-05 `master_enable: false` stops writing the output flow and removes it from the disk; `true` writes it again with the same flow id. Before, the sender said "off" and the flow went on, so a controller that sends `false` now takes the output away. The input and the conversion go on, and `/readyz` stays 200. The state survives a restart (`senders.json` in the state directory). An older version ignores that file and writes the flow; a later update reads the old file again and switches the sender off again. Delete the file if you do not want that. A flow left by a killed process is removed at the start, also with the sender off, but only in an output directory with the own domain id; in a directory with another id, remove it by hand. With `NMOS_ENABLE=false` the sender is always on.
