@@ -61,6 +61,11 @@ RUN cmake -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFRC_MXL_REVISION="${MX
         -DCMAKE_PREFIX_PATH="/opt/mxl;/tmp/mxl/build/vcpkg_installed/x64-linux" \
     && cmake --build /build -j"$(nproc)" \
     && /build/unit-tests && /build/mxl-tests
+RUN LD_LIBRARY_PATH=/opt/mxl/lib python3 tests/integration/sender_enable.py /build/mxl-frame-rate-converter
+COPY docker/third-party.sh docker/
+COPY web/package-lock.json web/
+COPY --from=webui /web/node_modules/vue/LICENSE /tmp/vue-LICENSE
+RUN MXL_REF="${MXL_REF}" NMOS_CPP_REF="${NMOS_CPP_REF}" docker/third-party.sh /third-party
 
 FROM nvidia/cuda:${CUDA_VERSION}-base-ubuntu24.04 AS runtime
 ARG MXL_REF=218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
@@ -73,10 +78,13 @@ COPY --from=build /usr/local/cuda/lib64/libcufft.so.11* /usr/local/lib/
 COPY --from=build /opt/mxl/lib/ /usr/local/lib/
 COPY --from=build /tmp/mxl/build/vcpkg_installed/x64-linux/lib/ /usr/local/lib/
 COPY --from=build /build/mxl-frame-rate-converter /build/mxl-frc-eval /build/mxl-frc-labtool /build/gpu-tests /usr/local/bin/
+COPY --from=build /third-party/ /usr/share/doc/mxl-frame-rate-converter/
 COPY LICENSE NOTICE /usr/share/doc/mxl-frame-rate-converter/
 LABEL io.dmf.mxl.revision="${MXL_REF}"
 # The CUDA image has a user with uid 1000 already (ubuntu); /config is the state directory.
-RUN ldconfig && mkdir -p /config && chown 1000:1000 /config
+RUN ldconfig \
+    && dpkg-query -W -f '${Package} ${Version}\n' > /usr/share/doc/mxl-frame-rate-converter/ubuntu-packages.txt \
+    && mkdir -p /config && chown 1000:1000 /config
 USER 1000:1000
 # Web, REST, probes, metrics; NMOS Node and Connection APIs (+1 reserved).
 EXPOSE 8200 3352 3353
