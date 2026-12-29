@@ -84,6 +84,7 @@ TEST_CASE("routes: save and load") {
     REQUIRE(back);
     CHECK(*back == r);
     CHECK_FALSE(frc::parseRoutes("{\"routes\":3}"));
+    CHECK(frc::parseRoutes("{\"routes\":[{\"flow_id\":\"AAAAAAAA-bbbb-cccc-dddd-eeeeeeeeeeee\"}]}")->flowId == r.flowId);
     std::filesystem::remove_all(dir);
 }
 
@@ -104,4 +105,53 @@ TEST_CASE("json: very deep text is refused, not parsed") {
     CHECK(!ok(repeat("{\"a\":", 60000)));
     CHECK(ok("{\"a\":\"\\\"" + repeat("[{", 1000) + "\"}"));   // brackets in a string, after an escaped quote
     CHECK(ok("[" + repeat("[],", 1000) + "[]]"));                  // many, but not deep
+}
+
+TEST_CASE("config: yes and no, empty values, ids in capital letters") {
+    auto cleanup = [](const std::string& v) { return frc::loadConfig({{"MXL_CLEANUP_ON_EXIT", v}}, {}).cleanupOnExit; };
+    for (const char* v : {"true", "1", "yes", "on", "TRUE", "On"}) CHECK(cleanup(v));
+    for (const char* v : {"false", "0", "no", "off", "False", "OFF", ""}) CHECK_FALSE(cleanup(v));
+    for (const char* v : {"y", "enabled", "2", "true "}) CHECK_THROWS_AS(cleanup(v), frc::ConfigError);
+    CHECK_THROWS_AS(frc::loadConfig({{"LOG_LEVEL", "verbose"}}, {}), frc::ConfigError);
+    CHECK(frc::loadConfig({{"FRC_DELAY_MS", ""}}, {{"FRC_DELAY_MS", "120"}}).delayMs == 120);
+    CHECK(frc::loadConfig({{"FRC_STATE_DIR", ""}}, {}).stateDir == "/config");
+    CHECK_FALSE(frc::loadConfig({{"MXL_OUTPUT_DOMAIN_ID", ""}}, {}).outputDomainIdSet);
+    const auto c = frc::loadConfig({{"MXL_OUTPUT_DOMAIN_ID", "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE"}}, {});
+    CHECK(c.outputDomainIdSet);
+    CHECK(c.outputDomainId == "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+}
+
+TEST_CASE("config store: STATE_DIR is a second name of FRC_STATE_DIR") {
+    auto dir = [](std::map<std::string, std::string> env) { return frc::ConfigStore(std::move(env)).effectiveConfig().stateDir; };
+    CHECK(dir({{"STATE_DIR", "/a"}}) == "/a");
+    CHECK(dir({{"STATE_DIR", "/a"}, {"FRC_STATE_DIR", "/a/"}}) == "/a/");
+    CHECK(dir({{"STATE_DIR", ""}, {"FRC_STATE_DIR", "/b"}}) == "/b");
+    CHECK(dir({{"STATE_DIR", "/a"}, {"FRC_STATE_DIR", ""}}) == "/a");
+    CHECK(dir({{"STATE_DIR", ""}, {"FRC_STATE_DIR", ""}}) == "/config");
+    CHECK_THROWS_AS(dir({{"STATE_DIR", "/a"}, {"FRC_STATE_DIR", "/b"}}), frc::ConfigError);
+}
+
+TEST_CASE("config store: an empty value in the environment or in a change means not set") {
+    const std::string dir = tempDir();
+    frc::ConfigStore store({{"FRC_MODE", ""}, {"FRC_STATE_DIR", dir}});
+    store.useFile(dir + "/config.json");
+    REQUIRE(std::holds_alternative<frc::ConfigStore::UpdateResult>(store.update({{"FRC_MODE", std::string("blend")}})));
+    CHECK(store.effectiveConfig().mode == "blend");
+    CHECK(store.sourceOf("FRC_MODE") == frc::SettingSource::File);
+    REQUIRE(std::holds_alternative<frc::ConfigStore::UpdateResult>(store.update({{"FRC_MODE", std::string()}})));
+    CHECK(store.effectiveValue("FRC_MODE") == "motion");
+    CHECK(store.sourceOf("FRC_MODE") == frc::SettingSource::Default);
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("senders: on without a file, the state is kept") {
+    const std::string dir = tempDir();
+    CHECK(frc::loadSenderEnabled(dir));
+    REQUIRE(frc::saveSenderEnabled(dir, false));
+    CHECK_FALSE(frc::loadSenderEnabled(dir));
+    REQUIRE(frc::saveSenderEnabled(dir, true));
+    CHECK(frc::loadSenderEnabled(dir));
+    std::ofstream(dir + "/senders.json") << "{\"senders\":[3]}";   // damaged: on
+    CHECK(frc::loadSenderEnabled(dir));
+    std::filesystem::remove_all(dir);
 }

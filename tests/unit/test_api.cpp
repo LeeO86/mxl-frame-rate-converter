@@ -40,6 +40,13 @@ TEST_CASE("api: probes, status, config") {
     state.setOutput(out);
     CHECK(api.handle(req("GET", "/readyz")).status == 200);
 
+    out.enabled = out.writing = false;   // switched off by IS-05: ready, the flow is not missing
+    state.setOutput(out);
+    CHECK(api.handle(req("GET", "/readyz")).status == 200);
+    CHECK(api.handle(req("GET", "/api/v1/status")).body.find("\"enabled\":false,\"writing\":false") != std::string::npos);
+    out.enabled = out.writing = true;
+    state.setOutput(out);
+
     auto status = api.handle(req("GET", "/api/v1/status"));
     CHECK(status.status == 200);
     CHECK(status.body.find("\"state\":\"not_routed\"") != std::string::npos);
@@ -74,5 +81,28 @@ TEST_CASE("api: probes, status, config") {
     CHECK(api.handle(req("GET", "/api/v1/config/export")).body.find("\"FRC_MODE\":\"blend\"") != std::string::npos);
     CHECK(api.handle(req("GET", "/metrics")).body.find("process_") != std::string::npos);
     CHECK(api.handle(req("GET", "/nope")).status == 404);
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("api: /livez names the media thread that has not moved for 10 s") {
+    std::string dir = (std::filesystem::temp_directory_path() / "frc-api-XXXXXX").string();
+    REQUIRE(mkdtemp(dir.data()) != nullptr);
+    frc::ConfigStore store({{"FRC_STATE_DIR", dir}});
+    frc::AppState state;
+    frc::Metrics metrics;
+    frc::Api api(store, state, metrics, frc::BuildInfo{});
+    const auto ago = [](int s) { return frc::AppState::Clock::now() - std::chrono::seconds(s); };
+    state.beatConverter(ago(9));
+    state.beatWriter(ago(9));
+    CHECK(api.handle(req("GET", "/livez")).status == 200);
+    state.beatWriter(ago(11));
+    CHECK(api.handle(req("GET", "/livez")).status == 503);
+    CHECK(api.handle(req("GET", "/livez")).body.find("\"thread\":\"writer\"") != std::string::npos);
+    CHECK(api.handle(req("GET", "/readyz")).body.find("media thread writer") != std::string::npos);
+    state.beatWriter();
+    state.beatConverter(ago(11));
+    CHECK(api.handle(req("GET", "/livez")).body.find("\"thread\":\"converter\"") != std::string::npos);
+    state.setStopping();   // the threads end on purpose
+    CHECK(api.handle(req("GET", "/livez")).status == 200);
     std::filesystem::remove_all(dir);
 }

@@ -82,7 +82,7 @@ const registered = computed(() => {
             <td><IdCode :id="info.sender_id" /></td>
             <td><IdCode :id="live.status.output.domain_id" /></td>
             <td><IdCode :id="live.status.output.flow_id" /></td>
-            <td>{{ live.status.output.writing ? `writing ${live.status.output.format}` : "not writing" }}</td>
+            <td>{{ live.status.output.writing ? `writing ${live.status.output.format}` : live.status.output.enabled === false ? "off by NMOS" : "not writing" }}</td>
             <td class="small"><a :href="`${base}/x-nmos/connection/v1.2/single/senders/${info.sender_id}/active`" target="_blank" rel="noopener">active</a></td>
           </tr>
         </tbody>
