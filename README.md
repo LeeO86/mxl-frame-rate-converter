@@ -69,7 +69,7 @@ All settings come from the environment, else from `FRC_CONFIG_FILE` (flat JSON; 
 | `MXL_OUTPUT_DOMAIN_DIR` | `<scan path>/frc-<seed short>` | restart | Own output domain |
 | `MXL_OUTPUT_DOMAIN_ID` | from `NMOS_SEED` | restart | Output domain id (UUID). When it is set and the directory already has a domain with another id: exit code 78 |
 | `MXL_HISTORY_DURATION_NS` | `200000000` | restart | History of a new output domain |
-| `MXL_CLEANUP_ON_EXIT` | `false` | restart | Remove the own flows and the output domain on exit, if its `domain_def.json` has this instance's domain id and no other process writes there. The directory stays when anything else is inside |
+| `MXL_CLEANUP_ON_EXIT` | `false` | restart | Remove the own flows and the output domain on exit, if its `domain_def.json` has this instance's domain id and no other process writes there. The directory stays when anything else is inside, or when it is `MXL_DOMAIN_SCAN_PATH` itself |
 | `NMOS_ENABLE` | `true` | restart | NMOS node on or off |
 | `NMOS_REGISTRY_ADDRESS`, `NMOS_REGISTRY_PORT` | empty, `3210` | restart | Static registry; empty: no registration |
 | `NMOS_QUERY_ADDRESS`, `NMOS_QUERY_PORT` | registry address, registry port + 1 | restart | Query API, used by `/readyz` |

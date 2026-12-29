@@ -796,7 +796,7 @@ void Pipeline::applyLive(const Config& c) {
 
 void Pipeline::removeOwnDomain() {
     if (!impl_->ownDomain) return;
-    if (const auto reason = removeDomain(impl_->cfg.outputDomainDir, impl_->domainId, impl_->ownFlowIds()); !reason.empty())
+    if (const auto reason = removeDomain(impl_->cfg.outputDomainDir, impl_->domainId, impl_->ownFlowIds(), impl_->cfg.scanPath); !reason.empty())
         logWarn("domain_cleanup_skipped", {{"path", impl_->cfg.outputDomainDir}, {"reason", reason}});
 }
 

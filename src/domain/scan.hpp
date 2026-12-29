@@ -31,6 +31,7 @@ bool hasActiveWriter(std::string const& domainDir);
 // Removes the flows with these ids that nobody writes. Everything else in the directory stays.
 void removeOwnDeadFlows(std::string const& domainDir, std::vector<std::string> const& ownFlows);
 // Removes the own flows and, when nothing else is in the directory, the directory. It stays when it has another id
-// or when somebody writes a flow in it. Returns "" when it is gone, else the reason.
-std::string removeDomain(std::string const& domainDir, std::string const& id, std::vector<std::string> const& ownFlows);
+// or when somebody writes a flow in it, and when it is the MXL root (scanRoot) itself. Returns "" when it is gone, else the reason.
+std::string removeDomain(std::string const& domainDir, std::string const& id, std::vector<std::string> const& ownFlows,
+    std::string const& scanRoot);
 } // namespace frc

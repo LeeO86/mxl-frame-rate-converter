@@ -222,7 +222,7 @@ TEST_CASE("a source with only invalid grains has a reason in the status") {
 TEST_CASE("clean-up happens only in the own output domain") {
     TempRoot temp;
     const std::string out = temp.path + "/out", def = out + "/domain_def.json";
-    const auto config = testConfig(temp.path);
+    auto config = testConfig(temp.path);
     const std::string own = "{\"id\":\"" + config.outputDomainId + "\"}", other = "{\"id\":\"33333333-3333-4333-8333-333333333333\"}";
     Source source(temp.path + "/source");
     copyDeadFlow(temp.path + "/source", out, own);
@@ -270,6 +270,19 @@ TEST_CASE("clean-up happens only in the own output domain") {
         }
         std::filesystem::remove_all(out);
     }
+
+    // The output directory is the MXL root itself, written in another way or through a link: only the own flow goes.
+    std::filesystem::create_directory_symlink(out, temp.path + "/link");
+    for (const auto& root : {out, out + "/../out/", temp.path + "/link"}) {
+        CAPTURE(root);
+        config.scanPath = root;
+        runOnce([] {});
+        CHECK(std::filesystem::exists(def));
+        CHECK(!std::filesystem::exists(empty));
+    }
+    config.scanPath = temp.path;
+    runOnce([] {});
+    CHECK(!std::filesystem::exists(out));   // not the root: it goes
 
     // Another id: the dead flow and the directory stay.
     copyDeadFlow(temp.path + "/source", out, other);

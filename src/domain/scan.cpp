@@ -208,7 +208,8 @@ void removeOwnDeadFlows(std::string const& domainDir, std::vector<std::string> c
     }
 }
 
-std::string removeDomain(std::string const& domainDir, std::string const& id, std::vector<std::string> const& ownFlows)
+std::string removeDomain(std::string const& domainDir, std::string const& id, std::vector<std::string> const& ownFlows,
+    std::string const& scanRoot)
 {
     if (readDomainId(domainDir) != id)
     {
@@ -220,6 +221,10 @@ std::string removeDomain(std::string const& domainDir, std::string const& id, st
     }
     removeOwnDeadFlows(domainDir, ownFlows);
     std::error_code ec;
+    if (std::filesystem::equivalent(domainDir, scanRoot, ec))   // the same directory, also through a link
+    {
+        return "it is the MXL root (MXL_DOMAIN_SCAN_PATH)";
+    }
     for (std::filesystem::directory_iterator it(domainDir, ec), end; !ec && it != end; it.increment(ec))
     {
         auto const name = it->path().filename().string();
