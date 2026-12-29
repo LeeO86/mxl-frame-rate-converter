@@ -1,7 +1,7 @@
 name: Container
 
 # Image publishing and releases (SPECIFICATION §11): main -> nightly-dev + git-<sha7>; a vX.Y.Z tag
-# -> X.Y.Z / X.Y / X, then the GitHub release with the CHANGELOG section, the image digest and the
+# -> the tests of ci.yaml, X.Y.Z, then the GitHub release with the CHANGELOG section, the image digest and the
 # deploy manifest (the common release workflow of the new media functions, as mxl-talktome-bridge).
 # Tags are never moved.
 on:
@@ -19,7 +19,17 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  # A release image is only built from a commit that passes every unit and integration test,
+  # also when the workflow is started by hand on a tag.
+  tests:
+    if: startsWith(github.ref, 'refs/tags/')
+    uses: ./.github/workflows/ci.yaml
+    permissions:
+      contents: read
+
   build-and-push:
+    needs: tests
+    if: ${{ !cancelled() && (needs.tests.result == 'success' || (needs.tests.result == 'skipped' && !startsWith(github.ref, 'refs/tags/'))) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -47,12 +57,15 @@ jobs:
 
       - id: version
         name: Image version
-        # A v* tag must match the version the binary reports (project VERSION in CMakeLists.txt), the
-        # CHANGELOG must have its section, and a release image is never pushed twice.
+        # A tag must be vX.Y.Z and match the version the binary reports (project VERSION in CMakeLists.txt), the
+        # CHANGELOG must have its section, the example must name its image, and a release image is never pushed twice.
         env:
           IMAGE: ${{ steps.image.outputs.name }}
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "::error::${GITHUB_REF#refs/tags/} is not a version tag (vX.Y.Z)"
+            exit 1
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             tag="${GITHUB_REF#refs/tags/v}"
             cmake="$(sed -n 's/^project(mxl-frame-rate-converter VERSION \([0-9.]*\) .*/\1/p' CMakeLists.txt)"
             if [[ "$tag" != "$cmake" ]]; then
@@ -60,8 +73,14 @@ jobs:
               exit 1
             fi
             grep -q "^## \[${tag}\]" CHANGELOG.md || { echo "::error file=CHANGELOG.md::no section '## [${tag}]'"; exit 1; }
-            if docker buildx imagetools inspect "${IMAGE}:${tag}" >/dev/null 2>&1; then
+            file=deploy/k8s/deployment.yaml
+            grep -qE "image: .*/mxl-frame-rate-converter:${tag//./\\.}\$" "$file" || { echo "::error file=$file::the image is not version $tag"; exit 1; }
+            # Only the answer "not found" lets the push go on, not a network or login error.
+            if answer="$(docker buildx imagetools inspect "${IMAGE}:${tag}" 2>&1)"; then
               echo "::error::${IMAGE}:${tag} already exists; a release tag is never moved (tag a new version instead)"
+              exit 1
+            elif [[ "$answer" != *"${IMAGE}:${tag}: not found"* ]]; then
+              echo "::error::cannot tell whether ${IMAGE}:${tag} exists: ${answer}"
               exit 1
             fi
             echo "version=$tag" >> "$GITHUB_OUTPUT"
@@ -75,10 +94,8 @@ jobs:
           images: ${{ steps.image.outputs.name }}
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
             type=raw,value=nightly-dev,enable=${{ !startsWith(github.ref, 'refs/tags/') }}
-            type=sha,prefix=git-
+            type=sha,prefix=git-,enable=${{ !startsWith(github.ref, 'refs/tags/') }}
           flavor: |
             latest=false
           labels: |
@@ -86,7 +103,7 @@ jobs:
             org.opencontainers.image.description=Motion-compensated frame-rate converter and deinterlacer for MXL (1080p 23.98-60, 1080i50/59.94 in, CUDA)
             org.opencontainers.image.source=https://github.com/LeeO86/mxl-frame-rate-converter
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.licenses=MIT AND Apache-2.0 AND LicenseRef-NVIDIA-CUDA
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
             io.dmf.mxl.revision=218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
 
@@ -102,7 +119,7 @@ jobs:
           cache-to: type=gha,mode=max
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: ${{ !cancelled() && needs.build-and-push.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
     needs: build-and-push
     runs-on: ubuntu-24.04
     permissions:

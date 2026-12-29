@@ -19,7 +19,7 @@ std::map<std::string, std::string> readFlatFile(const std::string& path) {
     std::map<std::string, std::string> out;
     for (const auto& [key, value] : root.get<picojson::object>()) {
         if (!value.is<std::string>()) throw ConfigError("config value for " + key + " must be a string");
-        out.emplace(key, value.get<std::string>());
+        if (!value.get<std::string>().empty() || !findSetting(key)) out.emplace(key, value.get<std::string>());
     }
     return out;
 }
@@ -41,6 +41,15 @@ const char* settingSourceName(SettingSource source) {
 }
 
 ConfigStore::ConfigStore(std::map<std::string, std::string> env) : env_(std::move(env)) {
+    std::erase_if(env_, [](const auto& entry) { return entry.second.empty(); });   // empty means not set
+    if (auto it = env_.find("STATE_DIR"); it != env_.end()) {   // the second name of FRC_STATE_DIR
+        auto plain = [](std::string path) {
+            while (path.size() > 1 && path.back() == '/') path.pop_back();
+            return path;
+        };
+        if (plain(env_.emplace("FRC_STATE_DIR", it->second).first->second) != plain(it->second))
+            throw ConfigError("FRC_STATE_DIR and STATE_DIR are two names of one setting and have different values");
+    }
     if (auto it = env_.find("FRC_CONFIG_FILE"); it != env_.end() && !it->second.empty()) useFile(it->second);
 }
 
@@ -102,7 +111,7 @@ std::variant<ConfigStore::UpdateResult, std::string> ConfigStore::update(const s
         auto def = findSetting(key);
         if (!def) return "unknown config key " + key;
         if (env_.count(key)) return key + " is set via the environment";
-        if (value) next[key] = *value;
+        if (value && !value->empty()) next[key] = *value;
         else next.erase(key);
         result.changedKeys.push_back(key);
         if (def->apply == Apply::Restart) result.restartRequired.push_back(key);

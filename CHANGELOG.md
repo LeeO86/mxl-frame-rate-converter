@@ -1,5 +1,30 @@
 # Changelog
 
+## [Unreleased]
+
+Changes to know before the update:
+
+- **The sender can now really be switched off by NMOS.** IS-05 `master_enable: false` stops writing the output flow and removes it from the disk; `true` writes it again with the same flow id. Before, the sender said "off" and the flow went on, so a controller that sends `false` now takes the output away. The input and the conversion go on, and `/readyz` stays 200. The state survives a restart (`senders.json` in the state directory). An older version ignores that file and writes the flow; a later update reads the old file again and switches the sender off again. Delete the file if you do not want that. A flow left by a killed process is removed at the start, also with the sender off, but only in an output directory with the own domain id; in a directory with another id, remove it by hand. With `NMOS_ENABLE=false` the sender is always on.
+- **An output directory of another domain ends the start with exit code 78.** This is when `MXL_OUTPUT_DOMAIN_ID` is set and the `domain_def.json` in `MXL_OUTPUT_DOMAIN_DIR` has another id. Nothing is written there. Before, it was only logged. Without `MXL_OUTPUT_DOMAIN_ID` nothing changes.
+- **`STATE_DIR` now works**, as a second name of `FRC_STATE_DIR` in the environment. It was ignored before, so check whether it is set. Both names with different values end the start with exit code 78.
+- **An empty value means "not set", for every setting.** Before, most settings ended with exit code 78, and an empty variable in the environment hid the value of the settings file; now the value of the file counts.
+- **`/livez` answers 503 when a media thread has not moved for 10 s** (was 5 s), with its name in the body and in the log (`media_thread_stalled`). It stays 200 during the shutdown.
+- **No more image tags `X.Y` and `X`.** Use the full version. The old ones stay on 1.1.0 and older. The tag `git-<commit>` is made for `main` only.
+- **The licence label of the image is `MIT AND Apache-2.0 AND LicenseRef-NVIDIA-CUDA`; it was `MIT`.** The program in the image is linked with Apache-2.0 code and with NVIDIA's CUDA runtime and cuFFT. This was so in earlier images too; only the label was wrong. The source code stays MIT.
+
+### Added
+
+- Metric `sender_enabled{sender}` (0/1), `output.enabled` in `GET /api/v1/status`, "off by NMOS" in the web UI, and the log lines `sender_enabled` and `sender_disabled` with the address of the client.
+- Yes/no settings also take `yes`, `no`, `on` and `off`, in capital or small letters.
+- `THIRD_PARTY_LICENSES.md`: the third-party software in the image with version, licence and source. The image has the licence texts in `/usr/share/doc/mxl-frame-rate-converter/`.
+- A release image is only built after all tests, the AMWA tests too, passed on the tagged commit.
+
+### Fixed
+
+- Domain ids with capital letters are the same id: an input domain with capital letters in its `domain_def.json` is now found. `MXL_OUTPUT_DOMAIN_ID` is used in small letters, as NMOS wants it.
+- NMOS: `null` for the sender's `mxl_domain_id` or `mxl_flow_id` means its own ids, as `auto` does. Before, `/active` showed `null`.
+- The release job stops when the registry does not clearly say that the version is new.
+
 ## [1.1.0] - 2026-12-28
 
 The input comes back by itself after a source restart, old and new instances can overlap during an update, and the probes no longer depend on the registry. No setting was added, removed or got a new default.

@@ -25,7 +25,7 @@ public:
     void setIndex(std::string html) { index_ = std::move(html); }
 
     std::string statusJson() const;
-    bool live() const;    // /livez
+    std::string stalledThread() const;    // /livez: the media thread that has not moved for 10 s ("converter", "writer"), or empty
     std::string notReadyReason() const;   // /readyz
 
 private:

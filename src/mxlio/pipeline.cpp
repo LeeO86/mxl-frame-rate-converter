@@ -158,6 +158,8 @@ struct Pipeline::Impl {
             const auto existing = readDomainId(cfg.outputDomainDir);
             ownDomain = existing == domainId;
             if (existing && !ownDomain) {
+                if (cfg.outputDomainIdSet)
+                    throw ConfigError("the output directory " + cfg.outputDomainDir + " has the domain id " + *existing + ", not MXL_OUTPUT_DOMAIN_ID " + domainId);
                 logError("domain_id_mismatch", {{"path", defPath.string()}, {"file", *existing}, {"configured", domainId}});
                 domainId = *existing;
             }
@@ -614,11 +616,7 @@ struct Pipeline::Impl {
     // ------------------------------------------------------------ output writer (§2.4)
     void writerMain() {
         mxlInstance instance = mxlCreateInstance(cfg.outputDomainDir.c_str(), nullptr);
-        if (!instance) {
-            logError("output_domain_open_failed", {{"path", cfg.outputDomainDir}});
-            return;
-        }
-        if (ownDomain) mxlGarbageCollectFlows(instance);   // never flows of somebody else
+        if (instance && ownDomain) mxlGarbageCollectFlows(instance);   // never flows of somebody else
         OutputView view;
         view.domainId = domainId;
         view.flowId = outputFlowId();
@@ -639,6 +637,8 @@ struct Pipeline::Impl {
             writer = nullptr;
             if (openFile >= 0) ::close(openFile);
             openFile = -1;
+            if (instance) mxlDestroyInstance(instance);
+            instance = nullptr;
         };
         auto open = [&] {
             mxlFlowConfigInfo fc{};
@@ -657,19 +657,42 @@ struct Pipeline::Impl {
             }
             openInode = writer ? flowInode() : 0;
             openFile = writer ? ::open(flowFile.c_str(), O_RDONLY | O_CLOEXEC) : -1;
+            view.enabled = true;
             view.writing = writer != nullptr;
             state.setOutput(view);
         };
-        open();
         std::vector<uint8_t> black(kBytes);
         v210Black(black.data(), kStride, kH);
         const uint8_t* previous = nullptr;
         uint64_t lastFresh = 0;   // when the last converted picture was written: repeated for FRC_HOLD_MS, then black
-        uint64_t index = mxlGetCurrentIndex(&outRate) + 1;
+        uint64_t index = 0;
         uint64_t nextCheck = 0;
+        std::chrono::steady_clock::time_point nextOpen{};
         while (run.load()) {
             state.beatWriter();
-            if (const uint64_t now = mxlGetTime(); writer && now > nextCheck) {
+            if (!state.senderEnabled()) {
+                // IS-05 master_enable false: no flow on the disk. The converter goes on.
+                if (view.enabled) {
+                    closeWriter();
+                    view.enabled = view.writing = false;
+                    state.setOutput(view);
+                }
+                nextOpen = {};
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
+            if (!writer) {   // at the start, switched on, lost; again after a second when it failed
+                if (std::chrono::steady_clock::now() < nextOpen) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    continue;
+                }
+                open();
+                nextOpen = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+                index = mxlGetCurrentIndex(&outRate) + 1;
+                previous = nullptr;
+                continue;
+            }
+            if (const uint64_t now = mxlGetTime(); now > nextCheck) {
                 // Once a second: are the domain and the flow still there? Without the files nobody finds the output.
                 nextCheck = now + 1000000000ull;
                 const bool flowGone = flowInode() != openInode;
@@ -677,11 +700,7 @@ struct Pipeline::Impl {
                     logWarn("output_domain_lost", {{"path", cfg.outputDomainDir}, {"flow", flowGone ? "lost" : "kept"}});
                     if (flowGone) {
                         closeWriter();
-                        mxlDestroyInstance(instance);
-                        instance = nullptr;
-                        open();
-                        index = mxlGetCurrentIndex(&outRate) + 1;
-                        previous = nullptr;
+                        nextOpen = {};
                         continue;
                     }
                     try {
@@ -690,13 +709,6 @@ struct Pipeline::Impl {
                         logError("output_domain_failed", {{"error", e.what()}});
                     }
                 }
-            }
-            if (!writer) {
-                std::this_thread::sleep_for(std::chrono::seconds(1));
-                open();
-                index = mxlGetCurrentIndex(&outRate) + 1;
-                previous = nullptr;
-                continue;
             }
             const uint64_t nowIndex = mxlGetCurrentIndex(&outRate);
             if (nowIndex != MXL_UNDEFINED_INDEX && nowIndex > index) {   // this thread was held up
@@ -747,7 +759,6 @@ struct Pipeline::Impl {
             ++index;
         }
         closeWriter();
-        if (instance) mxlDestroyInstance(instance);
     }
 };
 

@@ -3,6 +3,7 @@
 #include "util/atomicfile.hpp"
 #include "util/jsonutil.hpp"
 #include "util/logging.hpp"
+#include "util/uuid.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -29,8 +30,12 @@ std::optional<Route> parseRoutes(const std::string& body) {
         Route r;
         auto enable = entry.find("enable");
         r.enable = enable != entry.end() && enable->second.is<bool>() && enable->second.get<bool>();
-        r.domainId = json::fieldString(item, "domain_id").value_or("");
-        r.flowId = json::fieldString(item, "flow_id").value_or("");
+        auto id = [&](const char* key) {   // in small letters, as MXL writes it
+            const std::string text = json::fieldString(item, key).value_or("");
+            return parseUuid(text).value_or(text);
+        };
+        r.domainId = id("domain_id");
+        r.flowId = id("flow_id");
         r.senderId = json::fieldString(item, "sender_id").value_or("");
         return r;
     }
@@ -52,6 +57,25 @@ bool saveRoute(const std::string& stateDir, const Route& route) {
     std::lock_guard lock{mutex};
     const auto path = std::filesystem::path(stateDir) / "routes.json";
     return writeFileAtomic(path.string(), routeJson(route) + "\n");
+}
+
+bool loadSenderEnabled(const std::string& stateDir) {
+    std::ifstream in(std::filesystem::path(stateDir) / "senders.json");
+    if (!in) return true;
+    const std::string body((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string error;
+    const auto root = json::parse(body, error);
+    if (error.empty() && root.is<picojson::object>() && root.get("senders").is<picojson::array>()) {
+        const auto& senders = root.get("senders").get<picojson::array>();
+        if (!senders.empty() && senders[0].is<picojson::object>() && senders[0].get("enable").is<bool>()) return senders[0].get("enable").get<bool>();
+    }
+    logWarn("senders_unreadable", {{"path", stateDir + "/senders.json"}});
+    return true;
+}
+
+bool saveSenderEnabled(const std::string& stateDir, bool enabled) {
+    return writeFileAtomic((std::filesystem::path(stateDir) / "senders.json").string(),
+                           std::string("{\"senders\":[{\"output\":1,\"video\":true,\"enable\":") + (enabled ? "true" : "false") + "}]}\n");
 }
 
 }  // namespace frc

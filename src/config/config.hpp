@@ -34,6 +34,7 @@ struct Config {
     std::string scanPath = "/Volumes/mxl";
     std::string outputDomainDir;
     std::string outputDomainId;
+    bool outputDomainIdSet = false;   // MXL_OUTPUT_DOMAIN_ID was given: a directory with another id is refused
     std::uint64_t historyNs = 200000000;
     bool cleanupOnExit = false;
     bool nmosEnable = true;
@@ -64,7 +65,7 @@ const std::vector<SettingDef>& settingSchema();
 std::optional<SettingDef> findSetting(const std::string& key);
 
 // env overrides file. Unknown keys in `file` throw; environment variables outside the schema are
-// ignored. Invalid values throw ConfigError (exit 78).
+// ignored, an empty value means not set. Invalid values throw ConfigError (exit 78).
 Config loadConfig(const std::map<std::string, std::string>& env, const std::map<std::string, std::string>& file);
 
 std::string hostnameString();

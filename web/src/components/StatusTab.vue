@@ -57,7 +57,7 @@ const share = (part, all) => (all > 0 ? `${((100 * part) / all).toFixed(1)} %` :
         </dl>
       </div>
       <div class="panel">
-        <h3>Output <span class="spacer"></span><Pill :text="o.writing ? 'writing' : 'not writing'" :kind="o.writing ? 'ok' : 'bad'" /></h3>
+        <h3>Output <span class="spacer"></span><Pill :text="o.writing ? 'writing' : o.enabled === false ? 'off by NMOS' : 'not writing'" :kind="o.writing ? 'ok' : o.enabled === false ? 'warn' : 'bad'" /></h3>
         <dl class="kv">
           <dt>Format</dt>
           <dd>{{ o.format }} v210</dd>

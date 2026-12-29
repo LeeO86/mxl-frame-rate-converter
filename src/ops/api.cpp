@@ -33,7 +33,7 @@ HttpResponse jsonResponse(int status, std::string body) {
 }
 HttpResponse error(int status, const std::string& message) { return jsonResponse(status, "{\"error\":" + quote(message) + "}"); }
 
-constexpr auto kBeatMaxAge = std::chrono::seconds(5);   // §8: heartbeats younger than 5 s
+constexpr auto kBeatMaxAge = std::chrono::seconds(10);  // §8: heartbeats younger than 10 s
 constexpr auto kStartMax = std::chrono::seconds(60);    // the first heartbeat may take this long (GPU set-up)
 
 }  // namespace
@@ -41,19 +41,20 @@ constexpr auto kStartMax = std::chrono::seconds(60);    // the first heartbeat m
 Api::Api(ConfigStore& store, AppState& state, Metrics& metrics, BuildInfo build)
     : store_(store), state_(state), metrics_(metrics), build_(std::move(build)), stateDir_(store.effectiveConfig().stateDir) {}
 
-bool Api::live() const {
+std::string Api::stalledThread() const {
+    if (state_.stopping()) return {};
     const auto now = AppState::Clock::now();
     auto fresh = [&](AppState::Clock::time_point beat) {
         return beat.time_since_epoch().count() != 0 ? now - beat < kBeatMaxAge : now - started_ < kStartMax;
     };
-    return fresh(state_.converterBeat()) && fresh(state_.writerBeat());
+    return !fresh(state_.converterBeat()) ? "converter" : !fresh(state_.writerBeat()) ? "writer" : "";
 }
 
 // A registry lost later does not change it, and it never waits for an input (§8). Empty when ready.
 std::string Api::notReadyReason() const {
-    if (!live()) return "the media threads do not run";
+    if (const auto thread = stalledThread(); !thread.empty()) return "the media thread " + thread + " does not run";
     if (state_.converterBeat().time_since_epoch().count() == 0) return "starting";
-    if (!state_.output().writing) return "no output flow";
+    if (const auto out = state_.output(); out.enabled && !out.writing) return "no output flow";   // off by IS-05 is not missing
     if (!state_.nmos().registeredOnce) return "not registered yet";
     return {};
 }
@@ -64,7 +65,7 @@ std::string Api::statusJson() const {
     const OutputView out = state_.output();
     const NmosView nm = state_.nmos();
     std::ostringstream o;
-    o << "{\"version\":" << quote(build_.version) << ",\"live\":" << boolean(live()) << ",\"ready\":" << boolean(notReadyReason().empty())
+    o << "{\"version\":" << quote(build_.version) << ",\"live\":" << boolean(stalledThread().empty()) << ",\"ready\":" << boolean(notReadyReason().empty())
       << ",\"input\":{\"state\":" << quote(in.state) << ",\"reason\":" << quote(in.reason) << ",\"label\":" << quote(in.label)
       << ",\"format\":" << quote(in.format) << ",\"grains\":" << in.grains << ",\"resyncs\":" << in.resyncs
       << ",\"latency_ms\":" << num(in.latencyMs) << ",\"route\":{\"enable\":" << boolean(in.route.enable) << ",\"domain_id\":" << quote(in.route.domainId)
@@ -74,7 +75,7 @@ std::string Api::statusJson() const {
       << ",\"deinterlaced\":" << cv.deinterlaced << ",\"conversion\":" << quote(cv.conversion) << ",\"ms_last\":" << num(cv.lastMs) << ",\"ms_avg\":" << num(cv.avgMs)
       << ",\"ms_max\":" << num(cv.maxMs) << ",\"interpolated\":" << cv.interpolated << ",\"copied\":" << cv.copied
       << ",\"fallback_late\":" << cv.fallbackLate << ",\"pairs_missing\":" << cv.pairsMissing << "}"
-      << ",\"output\":{\"domain_id\":" << quote(out.domainId) << ",\"flow_id\":" << quote(out.flowId) << ",\"format\":" << quote(out.format) << ",\"writing\":"
+      << ",\"output\":{\"domain_id\":" << quote(out.domainId) << ",\"flow_id\":" << quote(out.flowId) << ",\"format\":" << quote(out.format) << ",\"enabled\":" << boolean(out.enabled) << ",\"writing\":"
       << boolean(out.writing) << ",\"frames\":" << out.frames << ",\"late\":" << out.late << ",\"repeated\":" << out.repeated << "}"
       << ",\"nmos\":{\"enabled\":" << boolean(nm.enabled) << ",\"registered\":" << boolean(nm.registered) << ",\"registry\":" << quote(nm.registry)
       << ",\"node_id\":" << quote(nm.nodeId) << ",\"activations\":" << nm.activations << "}}";
@@ -181,7 +182,10 @@ HttpResponse Api::handle(const HttpRequest& request) {
         r.websocket = true;
         return r;
     }
-    if (path == "/livez") return live() ? jsonResponse(200, "{\"status\":\"ok\"}") : jsonResponse(503, "{\"status\":\"stale\"}");
+    if (path == "/livez") {
+        const std::string thread = stalledThread();
+        return thread.empty() ? jsonResponse(200, "{\"status\":\"ok\"}") : jsonResponse(503, "{\"status\":\"stale\",\"thread\":" + quote(thread) + "}");
+    }
     if (path == "/readyz") {
         const std::string reason = notReadyReason();
         return jsonResponse(reason.empty() ? 200 : 503, "{\"status\":" + (reason.empty() ? quote("ready") : quote("not_ready") + ",\"reason\":" + quote(reason)) +

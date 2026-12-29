@@ -1,4 +1,5 @@
-mxl-frame-rate-converter is MIT licensed (LICENSE). It includes or links:
+The source code of mxl-frame-rate-converter is MIT licensed (LICENSE). The container image is not only MIT, see
+THIRD_PARTY_LICENSES.md. mxl-frame-rate-converter includes or links:
 
 - picojson (third_party/picojson), BSD 2-Clause, Copyright 2009-2010 Cybozu Labs, Inc., 2011-2014 Kazuho Oku.
 - doctest (third_party/doctest), MIT, Copyright 2016-2023 Viktor Kirilov.

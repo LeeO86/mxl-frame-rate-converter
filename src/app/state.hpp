@@ -19,6 +19,9 @@ std::string routeJson(const Route& route);
 std::optional<Route> parseRoutes(const std::string& body);   // {"routes":[{...}]}
 std::optional<Route> loadRoute(const std::string& stateDir);
 bool saveRoute(const std::string& stateDir, const Route& route);
+// senders.json (§6): the sender's IS-05 master_enable; on when there is no file.
+bool loadSenderEnabled(const std::string& stateDir);
+bool saveSenderEnabled(const std::string& stateDir, bool enabled);
 
 struct InputView {
     // not_routed, waiting, running, holding, no_signal, format_mismatch
@@ -45,6 +48,7 @@ struct ConverterView {
 struct OutputView {
     std::string domainId, flowId;
     std::string format;   // "1080p50"
+    bool enabled = true;    // false: IS-05 has switched the sender off, no flow on purpose
     bool writing = false;
     std::uint64_t frames = 0, late = 0, repeated = 0;
 };
@@ -70,10 +74,15 @@ public:
     NmosView nmos() const { std::lock_guard l{mu_}; return nmos_; }
     void setRoute(const Route& r) { std::lock_guard l{mu_}; route_ = r; }
     Route route() const { std::lock_guard l{mu_}; return route_; }
+    // What IS-05 (or the restored senders.json) wants; the writer thread follows it.
+    void setSenderEnabled(bool on) { std::lock_guard l{mu_}; senderEnabled_ = on; }
+    bool senderEnabled() const { std::lock_guard l{mu_}; return senderEnabled_; }
     // Heartbeats for /livez (steady clock).
     using Clock = std::chrono::steady_clock;
-    void beatConverter() { std::lock_guard l{mu_}; convBeat_ = Clock::now(); }
-    void beatWriter() { std::lock_guard l{mu_}; writerBeat_ = Clock::now(); }
+    void beatConverter(Clock::time_point at = Clock::now()) { std::lock_guard l{mu_}; convBeat_ = at; }
+    void beatWriter(Clock::time_point at = Clock::now()) { std::lock_guard l{mu_}; writerBeat_ = at; }
+    void setStopping() { std::lock_guard l{mu_}; stopping_ = true; }   // the threads end on purpose
+    bool stopping() const { std::lock_guard l{mu_}; return stopping_; }
     Clock::time_point converterBeat() const { std::lock_guard l{mu_}; return convBeat_; }
     Clock::time_point writerBeat() const { std::lock_guard l{mu_}; return writerBeat_; }
 
@@ -84,6 +93,7 @@ private:
     OutputView output_;
     NmosView nmos_;
     Route route_;
+    bool senderEnabled_ = true, stopping_ = false;
     Clock::time_point convBeat_{}, writerBeat_{};
 };
 

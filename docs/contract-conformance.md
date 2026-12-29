@@ -1,8 +1,8 @@
 # Conformance with the media function contract
 
-State: version 1.1.0, contract version 1.0 (27 December 2026). "Lab" means checked by hand with this code on one A16 GPU host. Requirements for the platform (PLT) are not listed.
+State: the code after 1.1.0, contract version 1.0 (27 December 2026). "Lab" means checked by hand with this code on one A16 GPU host. Requirements for the platform (PLT) are not listed.
 
-Gaps: OBS-2, NMOS-26, HLT-4, REL-8, REL-9 (and so CON-1).
+Gaps: OBS-2, HLT-4, REL-8, REL-9 (and so CON-1).
 
 ## 1. Conformance
 
@@ -22,7 +22,7 @@ Gaps: OBS-2, NMOS-26, HLT-4, REL-8, REL-9 (and so CON-1).
 | CFG-3 | met | Only the names in `kSchema` are read from the environment |
 | CFG-4 | met | Lab: `FRC_DELAY_MS=5` → exit 78, the message names the setting; CI step "Exit codes" |
 | CFG-5 | met | README "Settings" |
-| CFG-6 | met | All names of Annex A that apply; the state directory keeps its older name `FRC_STATE_DIR` |
+| CFG-6 | met | All names of Annex A that apply; `STATE_DIR` is a second name of the older `FRC_STATE_DIR` (`tests/unit/test_config.cpp`) |
 | CFG-7 | not applicable | The function has no secrets |
 | CFG-8 | met | No outgoing connections except the NMOS registry; proxy variables are not read |
 | CFG-9 | met | Environment before `config.json` for every key; the import skips keys set by the environment (`Api::importConfig`) |
@@ -33,8 +33,8 @@ Gaps: OBS-2, NMOS-26, HLT-4, REL-8, REL-9 (and so CON-1).
 | --- | --- | --- |
 | MXL-1 | met | `src/domain/scan.cpp`, looked up at every open and while there is no signal; `tests/unit/test_scan.cpp` (origin and mirror with one id), `tests/mxl/test_reopen.cpp` (dead files in one of them) |
 | MXL-2 | met | `Pipeline::Impl::ensureDomain()` |
-| MXL-3 | met | Lab: error `domain_id_mismatch`, file unchanged |
-| MXL-4 | met | Only `MXL_OUTPUT_DOMAIN_DIR` is written; a mirror as output domain is refused. Limit: when the directory already has a `domain_def.json` with another id, the converter logs `domain_id_mismatch` and still writes its flow (and `options.json`, if there is none) there |
+| MXL-3 | met | `MXL_OUTPUT_DOMAIN_ID` set: exit 78, directory unchanged (`tests/integration/sender_enable.py`); not set: error `domain_id_mismatch`, file unchanged |
+| MXL-4 | met | Only `MXL_OUTPUT_DOMAIN_DIR` is written; a mirror as output domain is refused. With `MXL_OUTPUT_DOMAIN_ID` set, a directory with another id ends with exit 78. Limit: without that setting the converter logs `domain_id_mismatch` and still writes its flow (and `options.json`, if there is none) there |
 | MXL-5 | met | `writeDomainFiles()` writes `domain_def.json` and `options.json` only when they are missing; looked at once a second |
 | MXL-6 | met | No `hostIPC` in `deploy/k8s/deployment.yaml`; lab: separate containers with only the MXL root in common |
 | MXL-7 | met | `video/v210` in and out |
@@ -85,11 +85,11 @@ Gaps: OBS-2, NMOS-26, HLT-4, REL-8, REL-9 (and so CON-1).
 | NMOS-19 | met | Lab, also after a PATCH with `auto`; the format cannot change while it runs |
 | NMOS-20 | met | AMWA IS-05-01, IS-05-02 |
 | NMOS-21 | met | Lab: `false`, 1 s, `true` closes and opens the flow. Two PATCHes within one picture (about 20 ms) count as no change |
-| NMOS-22 | met | Lab: receiver and sender in IS-04 and IS-05 compared after every kind of PATCH |
+| NMOS-22 | met | Lab: receiver compared in IS-04 and IS-05 after every kind of PATCH; sender: `tests/integration/sender_enable.py` compares both with the status, the metric and the disk |
 | NMOS-23 | met | State `waiting`; README "Inputs and output" |
 | NMOS-24 | met | `routes.json`; lab: SIGKILL and start, the input runs again |
 | NMOS-25 | met | It sends nothing to other nodes |
-| NMOS-26 | gap | Receiver: a flow id that is not a UUID gives 400. Sender: `master_enable: false` is accepted and shown in IS-05 and IS-04, but the flow is still written |
+| NMOS-26 | met | `tests/integration/sender_enable.py`: `master_enable` of the sender is followed; ids that are not in `/constraints`, or not a UUID on the receiver, give 400 and change nothing |
 | NMOS-27 | met | The APIs answer about 2 s after the start (lab) |
 
 ## 6. Network
@@ -109,7 +109,7 @@ Gaps: OBS-2, NMOS-26, HLT-4, REL-8, REL-9 (and so CON-1).
 
 | Requirement | Status | Evidence or reason |
 | --- | --- | --- |
-| HLT-1 | met | `Api::live()`: heartbeats of the media threads only; lab: 200 without the registry |
+| HLT-1 | met | `Api::stalledThread()`: heartbeats of the media threads only, 10 s (`tests/unit/test_api.cpp`; a thread that really hangs was not tested); lab: 200 without the registry |
 | HLT-2 | met | `Api::notReadyReason()`; `tests/unit/test_api.cpp`, `tests/nmos/amwa.sh`. Limit: the node is looked up in the Query API, so after a kill the record of the previous run can count as registered for the moment before this run registers |
 | HLT-3 | met | Inputs are not part of it |
 | HLT-4 | gap | Own HTTP thread, bounded queue per client; lab: 40 WebSocket clients that do not read, slowest `/livez` 22 ms in 30 s, 0 late pictures; 1200 idle connections on the web port with 1024 open files allowed: `/livez` answers (at most 256 are kept; `tests/unit/test_http.cpp`). Gap: 1200 idle connections on the NMOS port (nmos-cpp, no limit) use up the open files, and `/livez` does not answer until they close. Not tested on a fully loaded host |
@@ -131,12 +131,12 @@ Gaps: OBS-2, NMOS-26, HLT-4, REL-8, REL-9 (and so CON-1).
 
 | Requirement | Status | Evidence or reason |
 | --- | --- | --- |
-| STA-1 | met | `FRC_STATE_DIR` |
+| STA-1 | met | `FRC_STATE_DIR` or `STATE_DIR` |
 | STA-2 | not applicable | No library and no runtime data |
-| STA-3 | met | README "Platform and Kubernetes": `config.json`, `routes.json` |
+| STA-3 | met | README "Platform and Kubernetes": `config.json`, `routes.json`, `senders.json` |
 | STA-4 | met | Read in `main()` before the media starts |
 | STA-5 | met | `src/util/atomicfile.hpp` |
-| STA-6 | met | The environment wins; `routes.json` holds only ids |
+| STA-6 | met | The environment wins; `routes.json` holds only ids, `senders.json` only the state of the sender |
 | STA-7 | met | An unknown key in `config.json` ends with exit 78 and its name; the file is not changed |
 | STA-8 | not applicable | No library |
 | STA-9 | not applicable | No library |
@@ -216,12 +216,12 @@ Gaps: OBS-2, NMOS-26, HLT-4, REL-8, REL-9 (and so CON-1).
 
 | Requirement | Status | Evidence or reason |
 | --- | --- | --- |
-| REL-1 | met | `.github/workflows/container.yaml` never pushes a release tag twice |
+| REL-1 | met | `.github/workflows/container.yaml` never pushes a release tag twice, and stops when the registry does not say "not found" (shell part run by hand) |
 | REL-2 | met | Versions since 0.1.0 |
-| REL-3 | met | Labels of the image 1.0.0 checked |
-| REL-4 | met | The image build of a tag runs `unit-tests` and `mxl-tests`; AMWA runs in the CI of `main` and of pull requests, not of the tag |
+| REL-3 | met | Labels of the image 1.0.0 checked; the licence label was changed after that |
+| REL-4 | met | `container.yaml` runs all of `ci.yaml` (unit, MXL, integration, AMWA) on the tag before it builds the image; not yet seen on a real tag |
 | REL-5 | met | `tests/nmos/amwa.sh` |
-| REL-6 | met | README, CHANGELOG, LICENSE, NOTICE, `deploy/k8s/deployment.yaml` |
+| REL-6 | met | README, CHANGELOG, LICENSE, NOTICE, `THIRD_PARTY_LICENSES.md`, `deploy/k8s/deployment.yaml` |
 | REL-7 | met | Tracked files searched on 27 December 2026 |
 | REL-8 | gap | The release notes of 1.0.0 have the changes, tag and digest, but not the commit, the MXL commit, what the platform has to change, or the rollback. To be written with the next release |
 | REL-9 | gap | No fixed step for this yet; the changes in 1.1.0 need no work on the platform |

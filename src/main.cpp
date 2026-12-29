@@ -89,6 +89,11 @@ int main(int argc, char** argv) {
             state.setRoute(*route);
             frc::logInfo("route_restored", {{"enable", route->enable ? "true" : "false"}, {"flow", route->flowId}});
         }
+        // Without NMOS nobody could switch the sender on again.
+        state.setSenderEnabled(!config.nmosEnable || frc::loadSenderEnabled(config.stateDir));
+        const frc::Labels sender{{"sender", "FRC Out Video"}};
+        metrics.set("sender_enabled", sender, state.senderEnabled() ? 1 : 0);
+        if (!state.senderEnabled()) frc::logInfo("sender_restored", {{"sender", "FRC Out Video"}, {"enabled", "false"}});
         frc::Pipeline pipeline(config, state, metrics);
         // An IS-05 activation on the receiver: the converter follows it and it is saved (§5).
         std::atomic<std::uint64_t> activations{0};
@@ -97,7 +102,12 @@ int main(int argc, char** argv) {
             if (!frc::saveRoute(config.stateDir, r)) frc::logError("routes_save_failed", {{"path", config.stateDir}});
             metrics.inc("nmos_activations_total", {});
             ++activations;
-        });
+        }, [&](bool enable, const std::string& client) {
+            frc::logInfo(enable ? "sender_enabled" : "sender_disabled", {{"sender", "FRC Out Video"}, {"client", client}});
+            state.setSenderEnabled(enable);
+            metrics.set("sender_enabled", sender, enable ? 1 : 0);
+            if (!frc::saveSenderEnabled(config.stateDir, enable)) frc::logError("senders_save_failed", {{"path", config.stateDir}});
+        }, state.senderEnabled());
         frc::NmosView nmosView;
         nmosView.enabled = config.nmosEnable;
         nmosView.nodeId = frc::makeNmosIds(config.nmosSeed).node;
@@ -128,7 +138,13 @@ int main(int argc, char** argv) {
         std::signal(SIGTERM, onSignal);
         std::signal(SIGPIPE, SIG_IGN);
         frc::logInfo("ready", {{"web", config.webEnable ? std::to_string(config.webPort) : "off"}});
+        std::string stalled;
         for (int tick = 0; !gStop; ++tick) {
+            if (const std::string thread = api.stalledThread(); thread != stalled) {
+                if (thread.empty()) frc::logInfo("media_threads_ok", {});
+                else frc::logError("media_thread_stalled", {{"thread", thread}});
+                stalled = thread;
+            }
             // The web UI's live view: the status on the WebSocket /api/v1/events, about 3 times a second.
             if (config.webEnable && tick % 3 == 0) http.broadcast(api.statusJson());
             if (tick % 10 == 0) {
@@ -157,6 +173,7 @@ int main(int argc, char** argv) {
             for (int i = 0; i < config.shutdownTimeoutS * 10 && !finished; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
             if (!finished) _exit(143);
         });
+        state.setStopping();
         pipeline.stop();   // media first: writer and reader released (§10)
         node.stop();       // then the DELETEs in the registry
         http.stop();

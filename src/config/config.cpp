@@ -9,6 +9,8 @@
 #include <ifaddrs.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cstdlib>
 
@@ -66,9 +68,11 @@ double toDouble(const std::string& key, const std::string& v, double lo, double 
     return d;
 }
 bool toBool(const std::string& key, const std::string& v) {
-    if (v == "true" || v == "1") return true;
-    if (v == "false" || v == "0") return false;
-    throw ConfigError(key + " must be true or false, got '" + v + "'");
+    std::string s = v;
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    if (s == "true" || s == "1" || s == "yes" || s == "on") return true;
+    if (s == "false" || s == "0" || s == "no" || s == "off") return false;
+    throw ConfigError(key + " must be true or false (also 1/0, yes/no, on/off), got '" + v + "'");
 }
 std::string oneOf(const std::string& key, const std::string& v, std::initializer_list<const char*> allowed) {
     for (const char* a : allowed)
@@ -131,9 +135,9 @@ std::string hostnameString() {
 Config loadConfig(const std::map<std::string, std::string>& env, const std::map<std::string, std::string>& file) {
     for (const auto& [key, value] : file)
         if (!findSetting(key)) throw ConfigError("unknown config key " + key + " in the config file");
-    auto get = [&](const char* key) -> std::string {
-        if (auto it = env.find(key); it != env.end()) return it->second;
-        if (auto it = file.find(key); it != file.end()) return it->second;
+    auto get = [&](const char* key) -> std::string {   // an empty value means not set
+        if (auto it = env.find(key); it != env.end() && !it->second.empty()) return it->second;
+        if (auto it = file.find(key); it != file.end() && !it->second.empty()) return it->second;
         return findSetting(key)->defaultValue;
     };
     Config c;
@@ -150,7 +154,6 @@ Config loadConfig(const std::map<std::string, std::string>& env, const std::map<
     c.gpu = (int)toInt("FRC_GPU", get("FRC_GPU"), 0, 63);
     c.holdMs = (int)toInt("FRC_HOLD_MS", get("FRC_HOLD_MS"), 0, 60000);
     c.stateDir = get("FRC_STATE_DIR");
-    if (c.stateDir.empty()) throw ConfigError("FRC_STATE_DIR must not be empty");
     c.configFile = get("FRC_CONFIG_FILE");
 
     c.hostId = get("HOST_ID");
@@ -184,9 +187,13 @@ Config loadConfig(const std::map<std::string, std::string>& env, const std::map<
     const NmosIds ids = makeNmosIds(c.nmosSeed);
     c.outputDomainDir = get("MXL_OUTPUT_DOMAIN_DIR");
     if (c.outputDomainDir.empty()) c.outputDomainDir = c.scanPath + "/frc-" + ids.domain.substr(0, 8);
-    c.outputDomainId = get("MXL_OUTPUT_DOMAIN_ID");
-    if (c.outputDomainId.empty()) c.outputDomainId = ids.domain;
-    else if (!isUuid(c.outputDomainId)) throw ConfigError("MXL_OUTPUT_DOMAIN_ID must be a UUID");
+    c.outputDomainId = ids.domain;
+    if (const std::string id = get("MXL_OUTPUT_DOMAIN_ID"); !id.empty()) {
+        const auto uuid = parseUuid(id);   // in small letters, as NMOS wants it
+        if (!uuid) throw ConfigError("MXL_OUTPUT_DOMAIN_ID must be a UUID");
+        c.outputDomainId = *uuid;
+        c.outputDomainIdSet = true;
+    }
     return c;
 }
 
