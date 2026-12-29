@@ -7,6 +7,8 @@
 #include <sys/file.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cerrno>
 #include <filesystem>
 #include <fstream>
 
@@ -160,29 +162,86 @@ bool hasActiveWriter(std::string const& domainDir)
     return false;
 }
 
-std::string removeDomain(std::string const& domainDir, std::string const& id)
+namespace
+{
+// A flow with an id of this instance; also in the .mxl-tmp-* directory of a creation that was cut off.
+bool isOwnFlow(std::filesystem::path const& dir, std::vector<std::string> const& ownFlows)
+{
+    std::string id;
+    if (dir.extension() == ".mxl-flow")
+    {
+        id = dir.stem().string();
+    }
+    else if (dir.filename().string().rfind(".mxl-tmp-", 0) == 0)
+    {
+        auto const def = readJson(dir / "flow_def.json");
+        id = def ? idOf(*def).value_or("") : "";
+    }
+    return std::find(ownFlows.begin(), ownFlows.end(), id) != ownFlows.end();
+}
+} // namespace
+
+void removeOwnDeadFlows(std::string const& domainDir, std::vector<std::string> const& ownFlows)
+{
+    std::vector<std::filesystem::path> own;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(domainDir, ec), end; !ec && it != end; it.increment(ec))
+    {
+        if (isOwnFlow(it->path(), ownFlows))
+        {
+            own.push_back(it->path());
+        }
+    }
+    for (auto const& dir : own)
+    {
+        // A writer holds a lock on the data file. A flow without that file is broken, and MXL cannot make it again;
+        // a .mxl-tmp-* directory without it may be a creation that goes on just now.
+        int const fd = ::open((dir / "data").c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0 ? errno == ENOENT && dir.extension() == ".mxl-flow" : ::flock(fd, LOCK_EX | LOCK_NB) == 0)
+        {
+            std::filesystem::remove_all(dir, ec);
+        }
+        if (fd >= 0)
+        {
+            ::close(fd);
+        }
+    }
+}
+
+std::string removeDomain(std::string const& domainDir, std::string const& id, std::vector<std::string> const& ownFlows,
+    std::string const& scanRoot)
 {
     if (readDomainId(domainDir) != id)
     {
         return "its id is not the id of this instance";
     }
-    std::error_code ec;
-    for (std::filesystem::directory_iterator it(domainDir, ec), end; !ec && it != end; it.increment(ec))
-    {
-        std::error_code missing;
-        if (std::filesystem::exists(it->path() / "domain_def.json", missing))
-        {
-            return "it contains another domain";
-        }
-    }
-    if (!ec && hasActiveWriter(domainDir))
+    if (hasActiveWriter(domainDir))
     {
         return "another process writes a flow in it";
     }
-    if (!ec)
+    removeOwnDeadFlows(domainDir, ownFlows);
+    std::error_code ec;
+    if (std::filesystem::equivalent(domainDir, scanRoot, ec))   // the same directory, also through a link
     {
-        std::filesystem::remove_all(domainDir, ec);
+        return "it is the MXL root (MXL_DOMAIN_SCAN_PATH)";
     }
+    for (std::filesystem::directory_iterator it(domainDir, ec), end; !ec && it != end; it.increment(ec))
+    {
+        auto const name = it->path().filename().string();
+        if (name != "domain_def.json" && name != "options.json")
+        {
+            return "it holds " + name + ", which this instance did not make";
+        }
+    }
+    if (ec)
+    {
+        return ec.message();
+    }
+    for (auto const* name : {"domain_def.json", "options.json"})
+    {
+        std::filesystem::remove(std::filesystem::path(domainDir) / name, ec);
+    }
+    std::filesystem::remove(domainDir, ec);   // only when it is empty
     return ec ? ec.message() : std::string{};
 }
 } // namespace frc

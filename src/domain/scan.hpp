@@ -28,7 +28,10 @@ std::optional<std::string> readDomainId(std::string const& domainDir);
 // True when a process has a flow of this domain open for writing: MXL writers hold a shared lock on the
 // flow's data file, readers none (mxlGarbageCollectFlows tests the same way).
 bool hasActiveWriter(std::string const& domainDir);
-// Removes the directory only when it still has this id, no directory in it is a domain of its own and nobody
-// writes a flow in it. Returns "" when it is gone, else the reason.
-std::string removeDomain(std::string const& domainDir, std::string const& id);
+// Removes the flows with these ids that nobody writes. Everything else in the directory stays.
+void removeOwnDeadFlows(std::string const& domainDir, std::vector<std::string> const& ownFlows);
+// Removes the own flows and, when nothing else is in the directory, the directory. It stays when it has another id
+// or when somebody writes a flow in it, and when it is the MXL root (scanRoot) itself. Returns "" when it is gone, else the reason.
+std::string removeDomain(std::string const& domainDir, std::string const& id, std::vector<std::string> const& ownFlows,
+    std::string const& scanRoot);
 } // namespace frc

@@ -222,7 +222,7 @@ TEST_CASE("a source with only invalid grains has a reason in the status") {
 TEST_CASE("clean-up happens only in the own output domain") {
     TempRoot temp;
     const std::string out = temp.path + "/out", def = out + "/domain_def.json";
-    const auto config = testConfig(temp.path);
+    auto config = testConfig(temp.path);
     const std::string own = "{\"id\":\"" + config.outputDomainId + "\"}", other = "{\"id\":\"33333333-3333-4333-8333-333333333333\"}";
     Source source(temp.path + "/source");
     copyDeadFlow(temp.path + "/source", out, own);
@@ -239,9 +239,50 @@ TEST_CASE("clean-up happens only in the own output domain") {
         pipeline.removeOwnDomain();
     };
 
-    // There before the start, with the own id: dead flows go, and at the end the directory.
-    runOnce([&] { CHECK(!std::filesystem::exists(deadFlow)); });
-    CHECK(!std::filesystem::exists(out));
+    // There before the start, with the own id: own dead flows go (another output rate, a creation that was cut off, one without data).
+    const auto flowDir = [&](const std::string& id) { return out + "/" + id + ".mxl-flow"; };
+    const auto ids = frc::makeNmosIds(config.nmosSeed);
+    const std::string rate = flowDir(ids.flow("1920x1080p50")), tmp = out + "/.mxl-tmp-abc", empty = flowDir(ids.flow("1920x1080p25"));
+    std::filesystem::rename(deadFlow, rate);
+    std::filesystem::copy(rate, tmp, std::filesystem::copy_options::recursive);
+    std::ofstream(tmp + "/flow_def.json") << "{\"id\":\"" + ids.flow("1920x1080p50") + "\"}";
+    std::filesystem::create_directories(empty);
+    runOnce([&] {
+        CHECK(!std::filesystem::exists(rate));
+        CHECK(!std::filesystem::exists(tmp));
+    });
+    CHECK(!std::filesystem::exists(out));   // nothing foreign inside: the directory goes too
+
+    // Flows, files and directories of others stay, whatever the directory is: with the own id, or without domain_def.json.
+    for (const bool withId : {true, false}) {
+        CAPTURE(withId);
+        copyDeadFlow(temp.path + "/source", out, own);
+        if (!withId) std::filesystem::remove(def);
+        std::ofstream(out + "/notes.txt") << "x";
+        std::filesystem::create_directories(out + "/cam1/" + kFlow + ".mxl-flow");
+        std::ofstream(out + "/cam1/domain_def.json") << other;
+        for (int i = 0; i < 2; ++i) {   // the second start finds the own domain_def.json of the first one
+            runOnce([&] { CHECK(std::filesystem::exists(deadFlow)); });
+            CHECK(std::filesystem::exists(deadFlow + "/data"));
+            CHECK(std::filesystem::exists(out + "/notes.txt"));
+            CHECK(std::filesystem::exists(out + "/cam1/" + kFlow + ".mxl-flow"));
+            CHECK(!std::filesystem::exists(empty));   // the own flow is gone
+        }
+        std::filesystem::remove_all(out);
+    }
+
+    // The output directory is the MXL root itself, written in another way or through a link: only the own flow goes.
+    std::filesystem::create_directory_symlink(out, temp.path + "/link");
+    for (const auto& root : {out, out + "/../out/", temp.path + "/link"}) {
+        CAPTURE(root);
+        config.scanPath = root;
+        runOnce([] {});
+        CHECK(std::filesystem::exists(def));
+        CHECK(!std::filesystem::exists(empty));
+    }
+    config.scanPath = temp.path;
+    runOnce([] {});
+    CHECK(!std::filesystem::exists(out));   // not the root: it goes
 
     // Another id: the dead flow and the directory stay.
     copyDeadFlow(temp.path + "/source", out, other);

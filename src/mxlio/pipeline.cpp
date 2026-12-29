@@ -140,6 +140,11 @@ struct Pipeline::Impl {
         metrics.inc("frames_fallback_total", {{"reason", "late"}}, 0);
     }
 
+    std::vector<std::string> ownFlowIds() const {   // at every output rate
+        std::vector<std::string> list;
+        for (const Rate r : supportedRates()) list.push_back(ids.flow(std::to_string(kW) + "x" + std::to_string(kH) + "p" + rateName(r)));
+        return list;
+    }
     std::string outputFlowId() const { return ids.flow(std::to_string(kW) + "x" + std::to_string(kH) + "p" + rateName(out)); }
     uint64_t toutNs(int64_t n) const { return mxlIndexToTimestamp(&outRate, (uint64_t)n); }
     int delayMsEffective() const { return (int)((picturesToNs(delayPics, out) + 500000) / 1000000); }
@@ -616,7 +621,11 @@ struct Pipeline::Impl {
     // ------------------------------------------------------------ output writer (§2.4)
     void writerMain() {
         mxlInstance instance = mxlCreateInstance(cfg.outputDomainDir.c_str(), nullptr);
-        if (instance && ownDomain) mxlGarbageCollectFlows(instance);   // never flows of somebody else
+        // Also with the sender off: a killed process leaves its flow. Never flows of others, and only in the own domain.
+        auto cleanUp = [&] {
+            if (ownDomain && readDomainId(cfg.outputDomainDir) == domainId) removeOwnDeadFlows(cfg.outputDomainDir, ownFlowIds());
+        };
+        cleanUp();
         OutputView view;
         view.domainId = domainId;
         view.flowId = outputFlowId();
@@ -648,6 +657,7 @@ struct Pipeline::Impl {
             } catch (const std::exception& e) {
                 logError("output_domain_failed", {{"error", e.what()}});
             }
+            cleanUp();
             if (!instance) instance = mxlCreateInstance(cfg.outputDomainDir.c_str(), nullptr);
             if (!instance || mxlCreateFlowWriter(instance, def.c_str(), "{\"maxCommitBatchSizeHint\":1}", &writer, &fc, nullptr) != MXL_STATUS_OK) {
                 writer = nullptr;
@@ -786,7 +796,7 @@ void Pipeline::applyLive(const Config& c) {
 
 void Pipeline::removeOwnDomain() {
     if (!impl_->ownDomain) return;
-    if (const auto reason = removeDomain(impl_->cfg.outputDomainDir, impl_->domainId); !reason.empty())
+    if (const auto reason = removeDomain(impl_->cfg.outputDomainDir, impl_->domainId, impl_->ownFlowIds(), impl_->cfg.scanPath); !reason.empty())
         logWarn("domain_cleanup_skipped", {{"path", impl_->cfg.outputDomainDir}, {"reason", reason}});
 }
 

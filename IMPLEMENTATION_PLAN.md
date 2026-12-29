@@ -81,10 +81,10 @@ M3 done.
 
 - Performance on an A4000-class GPU and on the lab GPU (`docs/performance.md`). Done.
 - Smaller image: CUDA `base` plus cuFFT (2.43 → 0.84 GB). Done.
-- Patent check of the method (maintainer): later; 0.1.0 is released without it while the repository is private.
+- No patent check was made.
 - Release 0.1.0 (test) to the private package; platform test with the maintainer's OK.
 - Live visual check (motion, double images): with the first deployment on the platform.
-- Repository and package public after the maintainer's OK (after the patent check).
+- Repository and package public after the maintainer's OK.
 
 Platform functional test, 2026-11-29 (image git-94910d3, before 0.1.0): A4000 shared by time-slicing with two other real-time functions, synthetic 1080p59.94 feed from `mxl-frc-labtool`, NMOS registered, route set over IS-05.
 

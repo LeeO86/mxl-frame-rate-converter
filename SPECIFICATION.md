@@ -266,7 +266,7 @@ Prefix `mxl_frc_`: `info{version,mxl_revision,gpu}`, `conversion{input,output,de
 
 ## 10. Process lifecycle
 
-As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback logged) → output domain → bind ports (75) → restore route → threads → register. SIGTERM: stop media and release MXL, deregister, remove the own output domain (`MXL_CLEANUP_ON_EXIT`, only when its `domain_def.json` has this instance's id, no other domain is inside and no other process writes a flow there), exit 143.
+As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback logged) → output domain → bind ports (75) → restore route → threads → register. SIGTERM: stop media and release MXL, deregister, remove the own output domain (`MXL_CLEANUP_ON_EXIT`, only when its `domain_def.json` has this instance's id and no other process writes a flow there; own flows go first, and the directory stays when anything else is inside or when it is `MXL_DOMAIN_SCAN_PATH` itself), exit 143. Own flows left by a kill, or without their `data` file, are removed at the start, also only in a directory with the own domain id.
 
 ## 11. Deployment
 
@@ -316,7 +316,7 @@ Output at 59.94 or 60 with interpolation in most pictures needs a faster GPU tha
 1. **Output grain time.** Commit at `tout(n)` with content of `tout(n) − D` (simple; video `D` late against audio; the platform delays audio) or write the content of `s` into the grain of `s` (lip sync kept by time, but readers that read "now" see the grain `D` late). *Recommendation:* the first, and report `D`.
 2. **Ports.** 8200/3352 (3353 reserved), the next free step after the audio mixer (8190/3342); free in the platform's port table (checked 2026-11-27).
 3. **GPU sharing.** Own GPU or MPS on the platform (§11).
-4. **Patent check** of the method before the public release.
+4. No patent check was made.
 
 ## 15. References
 
