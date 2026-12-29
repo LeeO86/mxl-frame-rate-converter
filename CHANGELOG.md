@@ -9,6 +9,7 @@ Changes to know before the update:
 - **`STATE_DIR` now works**, as a second name of `FRC_STATE_DIR` in the environment. It was ignored before, so check whether it is set. Both names with different values end the start with exit code 78.
 - **An empty value means "not set", for every setting.** Before, most settings ended with exit code 78, and an empty variable in the environment hid the value of the settings file; now the value of the file counts.
 - **`/livez` answers 503 when a media thread has not moved for 10 s** (was 5 s), with its name in the body and in the log (`media_thread_stalled`). It stays 200 during the shutdown.
+- **Only own files are removed from the output directory**, also when it is the MXL root or another directory with files of others. At the start only dead flows with an id of this instance go; before, all dead flows in it went. `MXL_CLEANUP_ON_EXIT` removes the own flows, and the directory only when nothing else is inside. Otherwise the directory stays with its `domain_def.json`, and `domain_cleanup_skipped` in the log says what was found. After a change of `NMOS_SEED` in the same directory, remove an old flow by hand.
 - **No more image tags `X.Y` and `X`.** Use the full version. The old ones stay on 1.1.0 and older. The tag `git-<commit>` is made for `main` only.
 - **The licence label of the image is `MIT AND Apache-2.0 AND LicenseRef-NVIDIA-CUDA`; it was `MIT`.** The program in the image is linked with Apache-2.0 code and with NVIDIA's CUDA runtime and cuFFT. This was so in earlier images too; only the label was wrong. The source code stays MIT.
 
@@ -23,6 +24,7 @@ Changes to know before the update:
 
 - Domain ids with capital letters are the same id: an input domain with capital letters in its `domain_def.json` is now found. `MXL_OUTPUT_DOMAIN_ID` is used in small letters, as NMOS wants it.
 - NMOS: `null` for the sender's `mxl_domain_id` or `mxl_flow_id` means its own ids, as `auto` does. Before, `/active` showed `null`.
+- An own flow directory without its data file (left by a crash) no longer stops the output for ever.
 - The release job stops when the registry does not clearly say that the version is new.
 
 ## [1.1.0] - 2026-12-28
