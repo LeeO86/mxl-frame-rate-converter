@@ -1,6 +1,6 @@
 # Conformance with the media function contract
 
-State: the code after 1.1.0, contract version 1.0 (27 December 2026). "Lab" means checked by hand with this code on one A16 GPU host. Requirements for the platform (PLT) are not listed.
+State: version 1.2.0, contract version 1.0 (27 December 2026). "Lab" means checked by hand with this code on one A16 GPU host. Requirements for the platform (PLT) are not listed.
 
 Gaps: OBS-2, HLT-4, REL-8, REL-9 (and so CON-1).
 
@@ -224,4 +224,4 @@ Gaps: OBS-2, HLT-4, REL-8, REL-9 (and so CON-1).
 | REL-6 | met | README, CHANGELOG, LICENSE, NOTICE, `THIRD_PARTY_LICENSES.md`, `deploy/k8s/deployment.yaml` |
 | REL-7 | met | Tracked files searched on 27 December 2026 |
 | REL-8 | gap | The release notes of 1.0.0 have the changes, tag and digest, but not the commit, the MXL commit, what the platform has to change, or the rollback. To be written with the next release |
-| REL-9 | gap | No fixed step for this yet; the changes in 1.1.0 need no work on the platform |
+| REL-9 | gap | No fixed step for this yet; what the platform must check for 1.2.0 is at the top of its CHANGELOG section |
