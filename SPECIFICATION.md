@@ -86,6 +86,7 @@ Out of scope: audio, scaling, colour conversion, compressed flows, ST 2110 I/O.
 
 - TAI paced like the multiviewer composer: for each output index `n`, wait until `tout(n)`, write the newest converted picture for `n` into the grain, commit with `validSlices = totalSlices`.
 - If the picture for `n` is not ready, the writer repeats the last picture and counts `output_frames_repeated_total`. After `FRC_HOLD_MS` without a converted picture (at least `D`), and at once after a change of the route or with a wrong format, it writes black.
+- IS-05 `master_enable: false` on the sender: the writer releases the flow, so MXL removes it from the disk (§6). The converter goes on. This is one thread and one flow: nothing else waits while a large flow is opened or removed.
 
 ---
 
@@ -204,6 +205,9 @@ The clips are scaled down from 4K and therefore soft in the vertical: the line a
 
 - One `video/v210` flow, 1920×1080, rate `FRC_OUTPUT_RATE` (default 50), in this process's own output domain.
 - History: `MXL_HISTORY_DURATION_NS` (default 200 ms) for a new domain only.
+- Domain id: with `MXL_OUTPUT_DOMAIN_ID` set, a directory whose `domain_def.json` has another id ends the start with 78 and nothing is written there. Without it, the id of the file is used and logged (`domain_id_mismatch`). Ids are compared as UUIDs.
+- The sender follows IS-05 `master_enable` (BCP-007-03): `false` stops the writing and removes the flow, `true` writes the same flow id again, the first grain within 1 s. IS-05 `/active` and `/staged`, IS-04 `subscription.active`, the status, the metric and the disk agree; the sender, flow and source stay in NMOS. Only an activation changes it, never the signal. It is saved in `<FRC_STATE_DIR>/senders.json` (`{"senders":[{"output":1,"video":true,"enable":false}]}`) and restored at start; without the file, with a damaged one or with `NMOS_ENABLE=false` the sender is on. A flow left by a killed process is removed at the start, also when the sender is off (own domain id only). Every change is logged with the address of the client (`sender_enabled`, `sender_disabled`).
+- `/constraints` lists the one domain and flow id. `auto` and `null` mean them, any other value is refused with 400 (staged, scheduled, at once, single and bulk).
 
 ### 6.1 NMOS resources and labels
 
@@ -221,7 +225,7 @@ The clips are scaled down from 4K and therefore soft in the vertical: the line a
 
 ## 7. Configuration
 
-Precedence: environment > `FRC_CONFIG_FILE` (flat JSON) > defaults. Invalid configuration exits 78.
+Precedence: environment > `FRC_CONFIG_FILE` (flat JSON) > defaults. An empty value means not set. Yes/no settings: `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`, any case. Invalid configuration exits 78.
 
 ### 7.1 Function settings
 
@@ -234,7 +238,7 @@ Precedence: environment > `FRC_CONFIG_FILE` (flat JSON) > defaults. Invalid conf
 | `FRC_ZERO_BONUS` | 1.5 | live | cost bonus of the zero vector |
 | `FRC_GPU` | 0 | restart | CUDA device index |
 | `FRC_HOLD_MS` | 1000 | live | `no_signal` after this long without a new grain |
-| `FRC_STATE_DIR` | `/config` | restart | `config.json`, `routes.json` |
+| `FRC_STATE_DIR` | `/config` | restart | `config.json`, `routes.json`, `senders.json`; second name `STATE_DIR` (environment only, different values: 78) |
 | `FRC_CONFIG_FILE` | empty | restart | flat JSON; empty uses `<FRC_STATE_DIR>/config.json` |
 
 ### 7.2 Platform settings
@@ -254,11 +258,11 @@ The sibling set, with these defaults: `MXL_DOMAIN_SCAN_PATH` `/Volumes/mxl`, `MX
 
 The web UI on `/` is a Vue 3 single-file page built into the binary (as mxl-talktome-bridge; `web/`, embedded by `cmake/EmbedFile.cmake`), with the tabs Status, Settings and NMOS. It reads the REST API above and gets the status from the WebSocket `/api/v1/events` (the `/api/v1/status` document, about 3 times a second; it polls every 2 s while the socket is down). No preview and no widgets: the output is an ordinary flow for mxl-webrtc-monitor or the multiviewer.
 
-Probes: `/livez` 200 while the converter and writer heartbeats are younger than 5 s (the first one may take 60 s, for the GPU set-up). `/readyz` 200 when the writer runs, the output flow exists and (with a registry) the node was registered at least once since the start; else 503 with a `reason`. A registry lost later and the input do not change it. Its body also has `nmos_registered` (now) and `timing_trusted` (CLOCK_TAI − UTC is 37 s).
+Probes: `/livez` 200 while the converter and writer heartbeats are younger than 10 s (the first one may take 60 s, for the GPU set-up) and during the shutdown; else 503 with the `thread`, also logged (`media_thread_stalled`). `/readyz` 200 when the writer runs, the output flow exists (or the sender is off by IS-05) and (with a registry) the node was registered at least once since the start; else 503 with a `reason`. A registry lost later and the input do not change it. Its body also has `nmos_registered` (now) and `timing_trusted` (CLOCK_TAI − UTC is 37 s).
 
 ## 9. Metrics
 
-Prefix `mxl_frc_`: `info{version,mxl_revision,gpu}`, `conversion{input,output,deinterlace}` (1 for what runs, set when an input opens), `mode{mode,reason}`, `input_state{state}`, `input_grains_total`, `input_resyncs_total`, `pairs_estimated_total`, `pairs_missing_total`, `frames_interpolated_total`, `frames_copied_total`, `fields_deinterlaced_total`, `frames_fallback_total{reason}`, `convert_seconds` (histogram; buckets 2, 4, 8, 12, 16, 20, 30, 50 ms), `delay_seconds` (gauge), `output_frames_total`, `output_frames_late_total`, `output_frames_repeated_total`, `nmos_registry_up`, `nmos_activations_total`, `timing_trusted`.
+Prefix `mxl_frc_`: `info{version,mxl_revision,gpu}`, `conversion{input,output,deinterlace}` (1 for what runs, set when an input opens), `mode{mode,reason}`, `input_state{state}`, `input_grains_total`, `input_resyncs_total`, `pairs_estimated_total`, `pairs_missing_total`, `frames_interpolated_total`, `frames_copied_total`, `fields_deinterlaced_total`, `frames_fallback_total{reason}`, `convert_seconds` (histogram; buckets 2, 4, 8, 12, 16, 20, 30, 50 ms), `delay_seconds` (gauge), `output_frames_total`, `output_frames_late_total`, `output_frames_repeated_total`, `nmos_registry_up`, `nmos_activations_total`, `sender_enabled{sender}`, `timing_trusted`.
 
 ## 10. Process lifecycle
 
@@ -266,8 +270,8 @@ As mxl-scopes §11: validate config (78) → state dir → CUDA device (fallback
 
 ## 11. Deployment
 
-- Image `ghcr.io/leeo86/mxl-frame-rate-converter`. Tags on `vX.Y.Z`: `X.Y.Z`, `X.Y`, `X`; `main`: `nightly-dev`, `git-<sha7>`. Labels as the siblings, plus `io.dmf.mxl.revision`.
-- Release: a `vX.Y.Z` tag must match the CMake version and have a `## [X.Y.Z]` section in the CHANGELOG; the `Container` workflow then builds the image and creates the GitHub release with that section, `image-digest.txt` and the deploy manifests. A release tag is never moved.
+- Image `ghcr.io/leeo86/mxl-frame-rate-converter`. Tag on `vX.Y.Z`: `X.Y.Z`; `main`: `nightly-dev`, `git-<sha7>`. Labels as the siblings, plus `io.dmf.mxl.revision`.
+- Release: a `vX.Y.Z` tag must match the CMake version and have a `## [X.Y.Z]` section in the CHANGELOG; the `Container` workflow then runs all tests of `ci.yaml`, builds the image and creates the GitHub release with that section, `image-digest.txt` and the deploy manifests. A release tag is never moved: the job goes on only when the registry says "not found". `THIRD_PARTY_LICENSES.md` is made by `docker/third-party.sh` in the image build; the texts are in `/usr/share/doc/mxl-frame-rate-converter/`.
 - `NVIDIA_DRIVER_CAPABILITIES=compute,utility`.
 - `deploy/k8s/deployment.yaml`: one GPU (`nvidia.com/gpu: 1`), pod network, uid 1000, MXL `hostPath`, `/config`, probes, and the Service. `deploy/monitoring/servicemonitor.yaml`: Prometheus Operator scrape of that Service.
 - `docker/docker-compose.demo.yaml`: one machine with a GPU (registry, synthetic 1080p59.94 feed, converter, IS-05 route, Prometheus, Grafana with `deploy/grafana/mxl-frame-rate-converter.json`).
@@ -302,6 +306,7 @@ Output at 59.94 or 60 with interpolation in most pictures needs a faster GPU tha
 
 - **Unit (no GPU, no libmxl):** timing (α and pair choice for 59.94 → 50 over a long stretch: every output time once, five out per six in, no drift after 24 h of indexes; every pair of supported rates at TAI-sized indexes; exact copies and drops for whole ratios), rate parsing and names, v210 pack and unpack, CPU blend and black, config and its store, routes, REST and probes.
 - **MXL (no GPU, runs in the image build):** `mxl-tests`: the input flow is replaced under the same id, and goes away and comes back under another path; the converter opens it again. Two directories with one domain id, a source with only invalid grains, and the clean-up of the output domain are tested there too.
+- **Integration (no GPU, runs in the image build):** `tests/integration/sender_enable.py`: three converters; the sender off and on, twice, scheduled, with `null` and foreign ids, over a restart and after a kill, with two readers; the output directory with another domain id; empty and second names of settings.
 - **GPU (skips with exit 77 without a GPU):** synthetic moving textures (pan, two objects crossing, still areas): motion above 40 dB and at least 10 dB better than blend, a still picture stays bit-exact, α = 0 gives `A`; deinterlacing: a still picture split into fields comes back bit-exact, one field alone gives more than 30 dB.
 - **Lab:** `mxl-frc-eval` on the test clips (§4.7) after every change to the engine, plus a visual check of crops (thin lines, picture border, crossing objects). 1 h run on the lab host with `mxl-frc-labtool feed` as the source (a test clip, looped) and `mxl-frc-labtool grab` for a look at the output. Routing with IS-05 (activate, disable, restart restores the route).
 - **NMOS (CI):** AMWA nmos-testing IS-04-01, IS-05-01, IS-05-02 and BCP-007-03-01 against the node in the image, with an nmos-cpp registry and DNS-SD off (`tests/nmos/amwa.sh`). Every result that is not Pass is listed with its reason in `tests/nmos/amwa-expected-off.json`; any other result fails the job. After the suites: SIGTERM gives 143 and removes the own domain, a restart has the same ids, `/readyz` stays 200 without the registry, and at the end the node must be gone from the registry. Never in the lab: the registry's mDNS responder would announce itself there.

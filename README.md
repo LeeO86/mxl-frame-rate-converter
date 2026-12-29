@@ -51,7 +51,7 @@ The web UI is on `http://<host>:8200/`.
 
 ## Settings
 
-All settings come from the environment, else from `FRC_CONFIG_FILE` (flat JSON; empty: `<FRC_STATE_DIR>/config.json`), else the defaults. The web UI and `PUT /api/v1/config` change the file; keys set in the environment win and cannot be changed there. An invalid setting stops the process with exit code 78.
+All settings come from the environment, else from `FRC_CONFIG_FILE` (flat JSON; empty: `<FRC_STATE_DIR>/config.json`), else the defaults. The web UI and `PUT /api/v1/config` change the file; keys set in the environment win and cannot be changed there. An empty value means not set. Yes/no settings take `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`. An invalid setting stops the process with exit code 78.
 
 | Variable | Default | Applies | Meaning |
 | --- | --- | --- | --- |
@@ -62,12 +62,12 @@ All settings come from the environment, else from `FRC_CONFIG_FILE` (flat JSON; 
 | `FRC_ZERO_BONUS` | `1.5` | at once | Bonus of the zero vector, so still areas stay still |
 | `FRC_GPU` | `0` | restart | CUDA device index |
 | `FRC_HOLD_MS` | `1000` | at once | Black output after this long without a new picture (before: the last picture) |
-| `FRC_STATE_DIR` | `/config` | restart | `config.json`, `routes.json` |
+| `FRC_STATE_DIR` | `/config` | restart | `config.json`, `routes.json`, `senders.json`. `STATE_DIR` in the environment is a second name; both with different values: exit code 78 |
 | `FRC_CONFIG_FILE` | empty | restart | Settings file; empty uses `<FRC_STATE_DIR>/config.json` |
 | `HOST_ID` | host name | restart | Node label and default seed |
 | `MXL_DOMAIN_SCAN_PATH` | `/Volumes/mxl` | restart | Where input domains are found by their id |
 | `MXL_OUTPUT_DOMAIN_DIR` | `<scan path>/frc-<seed short>` | restart | Own output domain |
-| `MXL_OUTPUT_DOMAIN_ID` | from `NMOS_SEED` | restart | Output domain id (UUID) |
+| `MXL_OUTPUT_DOMAIN_ID` | from `NMOS_SEED` | restart | Output domain id (UUID). When it is set and the directory already has a domain with another id: exit code 78 |
 | `MXL_HISTORY_DURATION_NS` | `200000000` | restart | History of a new output domain |
 | `MXL_CLEANUP_ON_EXIT` | `false` | restart | Remove the output domain on exit (only if its `domain_def.json` has this instance's domain id, no other domain is inside and no other process writes there) |
 | `NMOS_ENABLE` | `true` | restart | NMOS node on or off |
@@ -89,6 +89,7 @@ All settings come from the environment, else from `FRC_CONFIG_FILE` (flat JSON; 
 - **Output:** one `video/v210` 1920×1080 progressive flow at `FRC_OUTPUT_RATE`, in the process's own domain. Its flow id comes from `NMOS_SEED` and the format (`1920x1080p50`), so it stays the same over restarts. Only a new `FRC_OUTPUT_RATE` gives a new flow id: connections to the output then have to be made again. Shared memory: 5.5 MB per picture times the history (`MXL_HISTORY_DURATION_NS`), e.g. 10 pictures or 55 MB at 50p, 66 MB at 60p.
 - **NMOS:** receiver `FRC In Video`, source, flow and sender `FRC Out Video`, group hints `FRC In:Video` and `FRC Out:Video`. The receiver caps list the progressive rates and the interlaced formats. MXL transport (BCP-007-03). The labels are fixed. A domain or flow that is not there yet is accepted; the converter starts when it appears.
 - **Source stops or is replaced:** the output holds the last picture for `FRC_HOLD_MS`, then goes black. When a flow with the same id is back, it goes on by itself.
+- **Switched off by NMOS:** IS-05 `master_enable: false` on the sender stops writing the output flow and removes it from the disk; `true` writes it again with the same flow id, the first picture within a second. The input and the conversion go on, and `/readyz` stays 200. The state is kept over a restart, but it is not in the export. If two instances write the same flow, it goes only when both have stopped. The flow and domain id are fixed: `auto` and `null` mean them, other ids are refused with 400.
 - **Tally:** `FRC Out Video` always shows `FRC In Video`, so tally on the output belongs to the source of the input.
 
 ## Ports and exit codes
@@ -117,8 +118,8 @@ All settings come from the environment, else from `FRC_CONFIG_FILE` (flat JSON; 
 | GET | `/api/v1/config/env` | The settings as an env block |
 | GET (WebSocket) | `/api/v1/events` | The status (as `/api/v1/status`) about three times a second, for the web UI |
 | GET | `/metrics` | Prometheus metrics (below) |
-| GET | `/livez` | 200 while the converter and the writer run, and during the start |
-| GET | `/readyz` | 200 when the output flow is written and the node was registered once since the start (with a registry); else 503 with the `reason`. It does not wait for an input, and a registry lost later only shows as `"nmos_registered": false` (always true without a registry) |
+| GET | `/livez` | 200 while the converter and the writer run, and during the start (60 s at most) and the shutdown; 503 with the name of the `thread` when one has not moved for 10 s |
+| GET | `/readyz` | 200 when the output flow is written (or its sender is switched off by NMOS) and the node was registered once since the start (with a registry); else 503 with the `reason`. It does not wait for an input, and a registry lost later only shows as `"nmos_registered": false` (always true without a registry) |
 
 ## Web UI
 
@@ -149,6 +150,7 @@ Prometheus text on `/metrics`, prefix `mxl_frc_`:
 | `delay_seconds` | The delay `D` that runs |
 | `output_frames_total`, `output_frames_late_total`, `output_frames_repeated_total` | Output grains, late ones, repeated ones |
 | `nmos_registry_up`, `nmos_activations_total` | Registration, IS-05 activations |
+| `sender_enabled{sender}` | 1 when the sender is on, 0 when IS-05 `master_enable` has switched it off |
 | `timing_trusted` | 1 when the host clock's TAI offset is right (37 s), else 0 |
 
 Plus the process metrics `process_cpu_seconds_total`, `process_start_time_seconds`, `process_resident_memory_bytes` and `process_open_fds`. `deploy/grafana/mxl-frame-rate-converter.json` is a dashboard; `deploy/prometheus/prometheus.yml` scrapes the demo.
@@ -157,11 +159,11 @@ Plus the process metrics `process_cpu_seconds_total`, `process_start_time_second
 
 - **GPU:** one NVIDIA GPU (`nvidia.com/gpu: 1`, `NVIDIA_DRIVER_CAPABILITIES=compute,utility`). Interpolation takes 13–21 ms per picture on an A16 and about 11 ms on an A4000. Output at 59.94 or 60 with interpolation in most pictures (e.g. 50 → 59.94) needs the faster class; the A16 falls back to blend for about 8 % of the pictures there. Deinterlacing costs about 1.2 ms per field. GPU slots shared by time-slicing work (measured on an A4000 next to two other functions), with the delay as headroom.
 - **MXL:** the MXL root as a `hostPath` (or a tmpfs in the demo) at `MXL_DOMAIN_SCAN_PATH`; uid/gid 1000.
-- **State:** `/config` keeps `config.json` and `routes.json` (these two files are the whole state); give it a volume so the route survives a new pod.
+- **State:** `/config` keeps `config.json`, `routes.json` and `senders.json` (these files are the whole state); give it a volume so the route survives a new pod.
 - **Rights:** any uid and gid that may write the MXL root and `/config`; no capabilities, no privilege escalation, a read-only root file system without a temporary directory (all checked with `--read-only --cap-drop ALL --security-opt no-new-privileges`).
 - **Example:** `deploy/k8s/deployment.yaml` (Deployment and Service; pod network, probes, NMOS address from the pod IP).
 - **Monitoring:** `deploy/monitoring/servicemonitor.yaml` (Prometheus Operator) scrapes `/metrics` of that Service every 5 s; `deploy/grafana/mxl-frame-rate-converter.json` is the dashboard.
-- **Image:** `ghcr.io/leeo86/mxl-frame-rate-converter`; tags `X.Y.Z`, `X.Y`, `X` on a release, `nightly-dev` and `git-<sha>` from `main`. Label `io.dmf.mxl.revision` gives the MXL pin. A `vX.Y.Z` tag builds the image and creates the GitHub release with the CHANGELOG section, `image-digest.txt` and the deploy manifests.
+- **Image:** `ghcr.io/leeo86/mxl-frame-rate-converter`; tag `X.Y.Z` on a release (never moved), `nightly-dev` and `git-<sha>` from `main`. Label `io.dmf.mxl.revision` gives the MXL pin. A `vX.Y.Z` tag runs all tests, builds the image and creates the GitHub release with the CHANGELOG section, `image-digest.txt` and the deploy manifests.
 
 ## Run a demo
 
@@ -182,6 +184,7 @@ docker build -t mxl-frc:dev -f docker/Dockerfile .                       # web U
 docker run --rm --gpus all --entrypoint gpu-tests mxl-frc:dev             # GPU tests
 ```
 
+- The image build also runs `tests/integration/sender_enable.py` (the sender switched on and off by IS-05, with real processes and no GPU).
 - `mxl-frc-eval` measures quality and speed on a raw `yuv422p10le` 1080p clip at 59.94 or 60 frames per second (`ffmpeg -i clip.mov -pix_fmt yuv422p10le -f rawvideo clip.yuv`), or `--synthetic`. It drops every second picture (`--step N`: keeps every Nth), rebuilds it, and prints the PSNR of the motion path and of a plain blend, and the GPU time. `--deinterlace` splits the pictures into fields, rebuilds them and compares line average, edge-only and adaptive deinterlacing.
 - `mxl-frc-labtool feed` writes a 1080p flow (59.94, or `--rate R`; `--interlaced tff|bff` for 1080i at field rate R) from a raw clip (looped) or a synthetic scene; `grab` saves output grains to a file (`ffmpeg -f v210 -video_size 1920x1080 -i file`).
 - The web UI lives in `web/` (`npm ci && npm run dev` for work on it; `npm run build` makes `web/dist/index.html`). A local CMake build embeds it when npm is installed; `-DFRC_USE_PREBUILT_WEBUI=ON` embeds an existing `web/dist/index.html` (the image does that); without either, `/` shows a short notice and the API still works.
@@ -199,4 +202,4 @@ The state of this function against the media function contract is in [`docs/cont
 
 ## Licence
 
-MIT, see `LICENSE`. `NOTICE` lists the third-party parts and what is adapted from the sibling functions.
+The source code is MIT, see `LICENSE`. The container image is not only MIT: the program in it is linked with Apache-2.0 code (MXL, nmos-cpp) and with NVIDIA's CUDA runtime and cuFFT, which come under the NVIDIA CUDA EULA. The base system of the image has GPL programs, as every Ubuntu image. `THIRD_PARTY_LICENSES.md` lists the software in the image, `NOTICE` what is adapted from the sibling functions.
